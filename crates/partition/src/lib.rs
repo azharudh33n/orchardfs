@@ -123,11 +123,11 @@ fn scan_gpt(dev: &dyn BlockDevice, sector: u64) -> io::Result<Option<Vec<FoundVo
     let entries_lba = le64(&hdr, 72);
     let count = le32(&hdr, 80).min(1024) as u64;
     let entry_size = u64::from(le32(&hdr, 84));
-    if entry_size < 128 || entry_size > 4096 {
+    if !(128..=4096).contains(&entry_size) {
         return Ok(None);
     }
     let mut table = vec![0u8; (count * entry_size) as usize];
-    let table_off = entries_lba.checked_mul(sector).unwrap_or(u64::MAX);
+    let table_off = entries_lba.saturating_mul(sector);
     if table_off.checked_add(table.len() as u64).is_none_or(|end| end > dev.size()) {
         return Ok(None);
     }

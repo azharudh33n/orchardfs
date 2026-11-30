@@ -12,4 +12,3 @@ rust-version = "1.87"
 [workspace.dependencies]
 macmount-vfs = { path = "crates/vfs" }
 thiserror = "2"
-macmount-partition = { path = "crates/partition" }
