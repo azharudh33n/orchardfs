@@ -1,0 +1,5 @@
+/target
+*.img
+*.dmg
+!tests/fixtures/**/*.img.zst
+/fixtures-build/

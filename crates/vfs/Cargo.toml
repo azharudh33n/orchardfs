@@ -1,0 +1,11 @@
+[package]
+name = "macmount-vfs"
+description = "Block device and read-only filesystem traits shared by macmount crates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true

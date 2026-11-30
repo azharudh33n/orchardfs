@@ -1,0 +1,11 @@
+[package]
+name = "macmount-partition"
+description = "Find HFS+ and APFS partitions on GPT, Apple Partition Map and bare disks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+macmount-vfs.workspace = true

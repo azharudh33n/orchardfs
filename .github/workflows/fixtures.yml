@@ -1,0 +1,24 @@
+name: fixtures
+
+# Builds HFS+/APFS test disk images on macOS. Run manually; commit the
+# artifact's files into tests/fixtures/.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build fixtures
+        run: |
+          mkdir -p out
+          bash scripts/fixtures/make-fixtures.sh out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixtures
+          path: out/
+          retention-days: 7

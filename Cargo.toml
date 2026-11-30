@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/azharudh33n/orchardfs"
+rust-version = "1.87"
+
+[workspace.dependencies]
+macmount-vfs = { path = "crates/vfs" }
+thiserror = "2"
+macmount-partition = { path = "crates/partition" }
