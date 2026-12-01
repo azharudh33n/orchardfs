@@ -1,6 +1,6 @@
 # Status (2026-12-01)
 
-Product: Orchard v0.1.0 (read-only APFS and HFS+ for Windows). Repository: github.com/azharudh33n/orchardfs, branch `main`. Not tagged.
+Product: Orchard v0.1.0 (read-only APFS and HFS+ for Windows). Repository: github.com/azharudh33n/orchardfs, branch `main`. Released: v0.1.0 (https://github.com/azharudh33n/orchardfs/releases/tag/v0.1.0).
 
 ## Built and committed
 
@@ -40,3 +40,9 @@ Product: Orchard v0.1.0 (read-only APFS and HFS+ for Windows). Repository: githu
 - WinFsp 2.2.26323 installed on this PC.
 - libclang at `C:\Program Files\LLVM\bin`.
 - Rust 1.100.0 (pinned in `rust-toolchain.toml`), cargo-about 0.9.3, WiX 6.0.2 .NET tool.
+
+## Release (2026-12-01)
+
+- All fix lanes committed (B1, M1-M7, QA F-01..F-09, eject from user session, logs ACL on upgrade).
+- Hardware verified on a real APFS USB SSD (see QA addendum). CI green. v0.1.0 built by the release workflow and published.
+- Retro and follow-ups: `org/06-retro.md`.
