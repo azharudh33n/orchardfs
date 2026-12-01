@@ -17,41 +17,75 @@ pub const PROTOCOL_VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
-    Hello { protocol: u32 },
+    Hello {
+        protocol: u32,
+    },
     ListDisks,
-    Mount { volume_id: String, letter: Option<char> },
-    Unmount { volume_id: String },
+    Mount {
+        volume_id: String,
+        letter: Option<char>,
+    },
+    Unmount {
+        volume_id: String,
+    },
     /// Unlock an encrypted APFS volume with its password, then mount it.
     /// The service never stores the password.
-    Unlock { volume_id: String, password: String, letter: Option<char> },
+    Unlock {
+        volume_id: String,
+        password: String,
+        letter: Option<char>,
+    },
     /// Unmount every volume of the disk and release it for safe removal.
-    Eject { disk_id: String },
+    Eject {
+        disk_id: String,
+    },
     GetSettings,
-    SetSettings { settings: Settings },
+    SetSettings {
+        settings: Settings,
+    },
     Subscribe,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
-    Hello { protocol: u32, service_version: String },
-    Disks { disks: Vec<Disk> },
+    Hello {
+        protocol: u32,
+        service_version: String,
+    },
+    Disks {
+        disks: Vec<Disk>,
+    },
     Ok,
-    Settings { settings: Settings },
+    Settings {
+        settings: Settings,
+    },
     Subscribed,
     /// Answer to [`Request::Unlock`] when the password is wrong.
     WrongPassword,
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     /// Disks or volumes changed. Carries the full new list.
-    DisksChanged { disks: Vec<Disk> },
-    Mounted { volume_id: String, letter: char },
-    Unmounted { volume_id: String },
-    Error { volume_id: Option<String>, message: String },
+    DisksChanged {
+        disks: Vec<Disk>,
+    },
+    Mounted {
+        volume_id: String,
+        letter: char,
+    },
+    Unmounted {
+        volume_id: String,
+    },
+    Error {
+        volume_id: Option<String>,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91,11 +125,15 @@ pub enum FsKind {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum VolumeState {
     Unmounted,
-    Mounted { letter: char },
+    Mounted {
+        letter: char,
+    },
     /// Encrypted volume waiting for a password ([`Request::Unlock`]).
     Locked,
     /// Cannot be mounted (encrypted, unsupported feature, corrupt).
-    Unavailable { reason: String },
+    Unavailable {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,7 +148,11 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { auto_mount: true, notify_on_mount: true, show_hidden_files: false }
+        Self {
+            auto_mount: true,
+            notify_on_mount: true,
+            show_hidden_files: false,
+        }
     }
 }
 
@@ -134,9 +176,14 @@ pub fn read_message<T: DeserializeOwned, R: BufRead>(r: &mut R) -> io::Result<Op
         return Ok(None);
     }
     if line.len() > MAX_LINE {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "message too long"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "message too long",
+        ));
     }
-    serde_json::from_slice(&line).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    serde_json::from_slice(&line)
+        .map(Some)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 #[cfg(test)]
@@ -146,12 +193,18 @@ mod tests {
     #[test]
     fn round_trip_over_a_byte_stream() {
         let mut buf = Vec::new();
-        let req = Request::Mount { volume_id: "disk3/p2/v0".into(), letter: Some('M') };
+        let req = Request::Mount {
+            volume_id: "disk3/p2/v0".into(),
+            letter: Some('M'),
+        };
         write_message(&mut buf, &req).unwrap();
         write_message(&mut buf, &Request::ListDisks).unwrap();
         let mut r = io::BufReader::new(&buf[..]);
         assert_eq!(read_message::<Request, _>(&mut r).unwrap(), Some(req));
-        assert_eq!(read_message::<Request, _>(&mut r).unwrap(), Some(Request::ListDisks));
+        assert_eq!(
+            read_message::<Request, _>(&mut r).unwrap(),
+            Some(Request::ListDisks)
+        );
         assert_eq!(read_message::<Request, _>(&mut r).unwrap(), None);
     }
 
