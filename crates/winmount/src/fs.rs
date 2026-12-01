@@ -25,6 +25,10 @@ pub(crate) const STATUS_FILE_IS_A_DIRECTORY: i32 = 0xC000_00BA_u32 as i32;
 pub(crate) const STATUS_NOT_SUPPORTED: i32 = 0xC000_00BB_u32 as i32;
 pub(crate) const STATUS_FILE_CORRUPT_ERROR: i32 = 0xC000_0102_u32 as i32;
 pub(crate) const STATUS_NOT_A_DIRECTORY: i32 = 0xC000_0103_u32 as i32;
+pub(crate) const STATUS_OBJECT_NAME_INVALID: i32 = 0xC000_0033_u32 as i32;
+pub(crate) const STATUS_OBJECT_NAME_COLLISION: i32 = 0xC000_0035_u32 as i32;
+pub(crate) const STATUS_DISK_FULL: i32 = 0xC000_007F_u32 as i32;
+pub(crate) const STATUS_DIRECTORY_NOT_EMPTY: i32 = 0xC000_0101_u32 as i32;
 pub(crate) const STATUS_IO_DEVICE_ERROR: i32 = 0xC000_0185_u32 as i32;
 
 const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
@@ -61,6 +65,11 @@ fn vfs_status(e: &Error) -> FspError {
         Error::Corrupt(_) => STATUS_FILE_CORRUPT_ERROR,
         Error::Unsupported(_) => STATUS_NOT_SUPPORTED,
         Error::Io(_) => STATUS_IO_DEVICE_ERROR,
+        Error::AlreadyExists => STATUS_OBJECT_NAME_COLLISION,
+        Error::NotEmpty => STATUS_DIRECTORY_NOT_EMPTY,
+        Error::NoSpace => STATUS_DISK_FULL,
+        Error::ReadOnly(_) => STATUS_MEDIA_WRITE_PROTECTED,
+        Error::InvalidName(_) => STATUS_OBJECT_NAME_INVALID,
     })
 }
 

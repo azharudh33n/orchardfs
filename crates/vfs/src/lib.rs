@@ -27,6 +27,16 @@ pub enum Error {
     Corrupt(String),
     #[error("unsupported feature: {0}")]
     Unsupported(String),
+    #[error("already exists")]
+    AlreadyExists,
+    #[error("directory not empty")]
+    NotEmpty,
+    #[error("no space left on the volume")]
+    NoSpace,
+    #[error("volume is read-only: {0}")]
+    ReadOnly(String),
+    #[error("invalid name: {0}")]
+    InvalidName(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -52,6 +62,27 @@ impl<T: BlockDevice + ?Sized> BlockDevice for Arc<T> {
     }
 }
 
+/// A block device that can also be written. Implementations must apply
+/// writes in the order they are issued and make them durable on [`flush`].
+///
+/// [`flush`]: WritableBlockDevice::flush
+pub trait WritableBlockDevice: BlockDevice {
+    /// Write all of `buf` at `offset`. Fails (`UnexpectedEof`) past the end.
+    fn write_all_at(&self, offset: u64, buf: &[u8]) -> io::Result<()>;
+
+    /// Make every earlier write durable (write barrier).
+    fn flush(&self) -> io::Result<()>;
+}
+
+impl<T: WritableBlockDevice + ?Sized> WritableBlockDevice for Arc<T> {
+    fn write_all_at(&self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        (**self).write_all_at(offset, buf)
+    }
+    fn flush(&self) -> io::Result<()> {
+        (**self).flush()
+    }
+}
+
 /// A regular file (disk image) used as a block device.
 pub struct FileDevice {
     file: File,
@@ -63,6 +94,28 @@ impl FileDevice {
         let file = File::open(path)?;
         let size = file.metadata()?.len();
         Ok(Self { file, size })
+    }
+
+    /// Open an existing image file for reading and writing. The size never
+    /// changes: writes past the end fail.
+    pub fn open_rw(path: impl AsRef<Path>) -> io::Result<Self> {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)?;
+        let size = file.metadata()?.len();
+        Ok(Self { file, size })
+    }
+}
+
+impl WritableBlockDevice for FileDevice {
+    fn write_all_at(&self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        check_range(offset, buf.len(), self.size)?;
+        write_file_at(&self.file, offset, buf)
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        self.file.sync_all()
     }
 }
 
@@ -89,6 +142,26 @@ fn read_file_at(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result<
         offset += n as u64;
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn write_file_at(file: &File, mut offset: u64, mut buf: &[u8]) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.seek_write(buf, offset)?;
+        if n == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        buf = &buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_file_at(file: &File, offset: u64, buf: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.write_all_at(buf, offset)
 }
 
 #[cfg(unix)]
@@ -124,6 +197,17 @@ impl<D: BlockDevice> BlockDevice for SubDevice<D> {
     fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         check_range(offset, buf.len(), self.len)?;
         self.inner.read_exact_at(self.offset + offset, buf)
+    }
+}
+
+impl<D: WritableBlockDevice> WritableBlockDevice for SubDevice<D> {
+    fn write_all_at(&self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        check_range(offset, buf.len(), self.len)?;
+        self.inner.write_all_at(self.offset + offset, buf)
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        self.inner.flush()
     }
 }
 
@@ -219,6 +303,65 @@ pub trait Filesystem: Send + Sync {
     fn list_xattrs(&self, node: NodeId) -> Result<Vec<String>>;
 
     fn get_xattr(&self, node: NodeId, name: &str) -> Result<Option<Vec<u8>>>;
+}
+
+/// Attributes to change with [`FilesystemMut::set_attributes`]. `None`
+/// leaves a field unchanged.
+#[derive(Debug, Clone, Default)]
+pub struct SetAttributes {
+    pub created: Option<SystemTime>,
+    pub modified: Option<SystemTime>,
+    pub accessed: Option<SystemTime>,
+    pub hidden: Option<bool>,
+}
+
+/// A volume mounted with write access.
+///
+/// Names are given as Windows sends them (any Unicode normalization); the
+/// implementation converts them to the volume's on-disk form and enforces its
+/// case and normalization rules. Changes become durable at [`sync`]; an
+/// implementation may also commit earlier. After [`unmount`] every call fails
+/// with [`Error::ReadOnly`].
+///
+/// [`sync`]: FilesystemMut::sync
+/// [`unmount`]: FilesystemMut::unmount
+pub trait FilesystemMut: Filesystem {
+    /// Create an empty file. [`Error::AlreadyExists`] if the name is taken.
+    fn create_file(&self, parent: NodeId, name: &str) -> Result<DirEntry>;
+
+    /// Create an empty directory. [`Error::AlreadyExists`] if the name is taken.
+    fn create_dir(&self, parent: NodeId, name: &str) -> Result<DirEntry>;
+
+    /// Write `data` at `offset`, extending the file if needed (the gap reads
+    /// as zeros). Returns bytes written. Compressed files are stored
+    /// uncompressed after the first write.
+    fn write(&self, node: NodeId, offset: u64, data: &[u8]) -> Result<usize>;
+
+    /// Truncate or extend (with zeros) a file to `len` bytes.
+    fn set_len(&self, node: NodeId, len: u64) -> Result<()>;
+
+    /// Remove a file, symlink or empty directory ([`Error::NotEmpty`]).
+    fn remove(&self, parent: NodeId, name: &str) -> Result<()>;
+
+    /// Move/rename. With `replace`, an existing destination file is removed
+    /// atomically; otherwise [`Error::AlreadyExists`]. A directory can't be
+    /// moved into itself or its descendants.
+    fn rename(
+        &self,
+        parent: NodeId,
+        name: &str,
+        new_parent: NodeId,
+        new_name: &str,
+        replace: bool,
+    ) -> Result<()>;
+
+    fn set_attributes(&self, node: NodeId, attrs: &SetAttributes) -> Result<()>;
+
+    /// Make every earlier change durable and crash-consistent.
+    fn sync(&self) -> Result<()>;
+
+    /// Sync, then mark the volume cleanly unmounted. Further calls fail.
+    fn unmount(&self) -> Result<()>;
 }
 
 /// Resolve a `/`-separated path from the root.
