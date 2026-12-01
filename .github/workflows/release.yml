@@ -3,6 +3,16 @@ name: release
 # Push a tag "v<version>" (the version in Cargo.toml [workspace.package]) to
 # build the installer and create a DRAFT GitHub Release. Review the draft and
 # publish it by hand.
+#
+# Two jobs:
+#   build    read-only token. Tests, builds the binaries, notices, MSI and
+#            bundle, writes SHA256SUMS.txt, uploads them as a workflow artifact.
+#   publish  contents: write. Downloads that artifact, checks the checksums and
+#            creates the draft release. It does not check out or run any code
+#            from the repository.
+#
+# Third-party actions are pinned by full commit SHA (the comment gives the tag).
+# The Rust version comes from rust-toolchain.toml.
 on:
   push:
     tags: ['v*']
@@ -19,45 +29,91 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  windows-installer:
-    name: Build installer and draft release
+  build:
+    name: Build installer
     runs-on: windows-2025
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
-      contents: write # create the draft release and upload its assets
+      contents: read
     env:
-      LIBCLANG_PATH: C:\Program Files\LLVM\bin
       # Keep in step with installer/README.md. build.ps1 adds the WiX extensions with the same version.
       WIX_VERSION: 6.0.2
+      # SHA-256 of https://api.nuget.org/v3-flatcontainer/wix/6.0.2/wix.6.0.2.nupkg
+      # (matches the SHA-512 packageHash in the nuget.org catalog).
+      WIX_NUPKG_SHA256: 13CAED0AA86898C9952EB8BA82C6AC6B43D1575BB731AC848E5EDF5490A10428
+      # cargo-about generates installer/THIRD-PARTY-NOTICES.txt (see installer/about.toml).
+      CARGO_ABOUT_VERSION: 0.9.3
       TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       # No build cache here: release binaries are built from a clean state.
-      - name: Install Rust stable
+      - name: Install Rust (rust-toolchain.toml)
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install
           rustc --version
+          cargo --version
 
+      # .cargo/config.toml points LIBCLANG_PATH at this folder by default.
       - name: Check libclang
         run: |
-          if (-not (Test-Path (Join-Path $env:LIBCLANG_PATH 'libclang.dll'))) {
-            Write-Host "::error::libclang.dll not found in $env:LIBCLANG_PATH."
+          $dir = if ($env:LIBCLANG_PATH) { $env:LIBCLANG_PATH } else { 'C:\Program Files\LLVM\bin' }
+          if (-not (Test-Path (Join-Path $dir 'libclang.dll'))) {
+            Write-Host "::error::libclang.dll not found in $dir."
             exit 1
           }
+          Write-Host "libclang: $dir"
 
-      - name: Install WiX
+      - name: Install cargo-about
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          dotnet tool install --global wix --version $env:WIX_VERSION
+          cargo install cargo-about --locked --version $env:CARGO_ABOUT_VERSION
+          cargo about --version
+
+      - name: Install WiX (hash-checked package)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $feed = Join-Path $env:RUNNER_TEMP 'wix-feed'
+          New-Item -ItemType Directory -Force $feed | Out-Null
+          $nupkg = Join-Path $feed "wix.$env:WIX_VERSION.nupkg"
+          Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/wix/$env:WIX_VERSION/wix.$env:WIX_VERSION.nupkg" -OutFile $nupkg
+          $hash = (Get-FileHash $nupkg -Algorithm SHA256).Hash
+          if ($hash -ne $env:WIX_NUPKG_SHA256) {
+            Write-Host "::error::wix.$env:WIX_VERSION.nupkg SHA-256 mismatch: expected $env:WIX_NUPKG_SHA256, got $hash."
+            exit 1
+          }
+          # Install only from the checked local file, not from nuget.org.
+          $config = Join-Path $env:RUNNER_TEMP 'wix-nuget.config'
+          Set-Content -Path $config -Value @"
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="wix-local" value="$feed" />
+            </packageSources>
+          </configuration>
+          "@
+          dotnet tool install --global wix --version $env:WIX_VERSION --configfile $config
           "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
 
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+      # build.ps1 builds with --locked, regenerates THIRD-PARTY-NOTICES.txt,
+      # builds and validates the MSI, builds the bundle and writes SHA256SUMS.txt.
       - name: Build MSI and bundle
         run: ./installer/build.ps1 -ExpectVersion ($env:TAG.Substring(1))
+
+      - name: Check committed notices
+        run: |
+          git diff --quiet -- installer/THIRD-PARTY-NOTICES.txt
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '::warning::installer/THIRD-PARTY-NOTICES.txt in git is out of date. The release uses the regenerated file. Commit it.'
+          }
+          exit 0
 
       # --- Code signing: PLACEHOLDER, DISABLED --------------------------------
       # Enable after the SignPath Foundation application is approved
@@ -67,6 +123,7 @@ jobs:
       #   3. build the bundle, then: wix burn detach <exe> -engine engine.exe,
       #      sign engine.exe, wix burn reattach <exe> -engine engine.exe -o <exe>,
       #      sign the bundle exe
+      #   4. write SHA256SUMS.txt last
       # The SignPath organization, project and API token are not set up yet.
       # Do not add secrets until they exist.
       - name: Code signing (placeholder, disabled)
@@ -75,22 +132,60 @@ jobs:
           Write-Host '::error::Code signing is not configured.'
           exit 1
 
-      - name: SHA-256 checksums
+      - name: Collect release files
         run: |
-          $files = Get-ChildItem dist -File | Where-Object { $_.Extension -in '.msi', '.exe' } | Sort-Object Name
-          if ($files.Count -ne 2) { Write-Host "::error::Expected 2 installer files in dist/, found $($files.Count)."; exit 1 }
-          $lines = $files | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name }
-          [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), (($lines -join "`n") + "`n"))
-          Get-Content dist/SHA256SUMS.txt
+          $version = $env:TAG.Substring(1)
+          $names = "Orchard-$version-x64.msi", "OrchardSetup-$version-x64.exe", 'SHA256SUMS.txt'
+          $out = Join-Path $env:RUNNER_TEMP 'release'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          foreach ($n in $names) {
+            $src = Join-Path 'dist' $n
+            if (-not (Test-Path $src)) { Write-Host "::error::Missing dist/$n."; exit 1 }
+            Copy-Item $src $out
+          }
+          Get-Content (Join-Path $out 'SHA256SUMS.txt')
+          "RELEASE_DIR=$out" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: ${{ env.RELEASE_DIR }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Draft GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the draft release and upload its assets
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: release
+
+      - name: Check checksums
+        working-directory: release
+        run: |
+          set -euo pipefail
+          cat SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" -eq 2
+          sha256sum --check --strict SHA256SUMS.txt
 
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $version = $env:TAG.Substring(1)
-          $assets = @(Get-ChildItem dist -File | Where-Object { $_.Extension -in '.msi', '.exe' } | ForEach-Object FullName) + (Resolve-Path dist/SHA256SUMS.txt).Path
-          $flags = @('--draft', '--verify-tag', '--generate-notes', '--title', "Orchard $version")
-          if ($version.Contains('-')) { $flags += '--prerelease' }
-          gh release create $env:TAG @flags @assets
+          set -euo pipefail
+          version="${TAG#v}"
+          flags=(--draft --verify-tag --generate-notes --title "Orchard $version")
+          case "$version" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$TAG" "${flags[@]}" \
+            "release/Orchard-$version-x64.msi" \
+            "release/OrchardSetup-$version-x64.exe" \
+            release/SHA256SUMS.txt

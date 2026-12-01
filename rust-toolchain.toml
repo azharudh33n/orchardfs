@@ -1,0 +1,6 @@
+# Pinned Rust toolchain for local builds, CI and release builds.
+# Update deliberately (one commit), then run the full CI.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

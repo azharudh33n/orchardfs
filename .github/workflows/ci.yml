@@ -17,30 +17,33 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
+# Third-party actions are pinned by full commit SHA (the comment gives the tag).
+# The Rust version comes from rust-toolchain.toml.
 jobs:
   windows:
-    name: Windows (fmt, clippy, test)
+    name: Windows (fmt, clippy, test, release build)
     runs-on: windows-2025
     timeout-minutes: 60
-    env:
-      # bindgen (winfsp-sys) needs libclang. LLVM is preinstalled on GitHub Windows images.
-      LIBCLANG_PATH: C:\Program Files\LLVM\bin
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
+      - name: Install Rust (rust-toolchain.toml)
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
-          rustup default stable
+          rustup toolchain install
           rustc --version
+          cargo --version
 
+      # bindgen (winfsp-sys) needs libclang. .cargo/config.toml defaults
+      # LIBCLANG_PATH to C:\Program Files\LLVM\bin (preinstalled on GitHub
+      # Windows images). If it is not there, use the directory of clang.exe.
       - name: Locate libclang
         run: |
-          if (Test-Path (Join-Path $env:LIBCLANG_PATH 'libclang.dll')) {
-            Write-Host "libclang: $env:LIBCLANG_PATH"
+          $default = 'C:\Program Files\LLVM\bin'
+          if (Test-Path (Join-Path $default 'libclang.dll')) {
+            Write-Host "libclang: $default"
             exit 0
           }
           $clang = Get-Command clang -ErrorAction SilentlyContinue
@@ -53,40 +56,43 @@ jobs:
           Write-Host '::error::libclang.dll not found. Install LLVM or set LIBCLANG_PATH.'
           exit 1
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: cargo fmt
         run: cargo fmt --all --check
 
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: cargo test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
+
+      - name: cargo build --release
+        run: cargo build --workspace --release --locked
 
   portable:
     name: Linux (platform-independent crates)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
+      - name: Install Rust (rust-toolchain.toml)
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install
           rustc --version
+          cargo --version
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: cargo test (portable crates)
         run: |
           set -euo pipefail
           # Crates that must build and pass on any OS (ADR 0001). Map each
           # directory to its package name, so renames do not break this job.
-          meta=$(cargo metadata --no-deps --format-version 1)
+          meta=$(cargo metadata --no-deps --format-version 1 --locked)
           args=()
           for dir in vfs partition hfsplus apfs decmpfs ipc engine; do
             pkg=$(jq -r --arg m "$PWD/crates/$dir/Cargo.toml" \
@@ -98,4 +104,4 @@ jobs:
             args+=(-p "$pkg")
           done
           echo "Testing: ${args[*]}"
-          cargo test "${args[@]}"
+          cargo test --locked "${args[@]}"

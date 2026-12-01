@@ -4,19 +4,24 @@
   Builds the Orchard MSI and the OrchardSetup.exe bundle.
 
 .DESCRIPTION
-  1. cargo build --release for orchard.exe, orchard-service.exe, orchard-app.exe
-  2. Downloads the WinFsp MSI into installer/deps/ and checks its SHA-256
-  3. wix build installer/Orchard.wxs  -> dist/Orchard-<version>-x64.msi
-  4. wix msi validate (ICE checks)
-  5. wix build installer/Bundle.wxs   -> dist/OrchardSetup-<version>-x64.exe
+  1. cargo build --release --locked for orchard.exe, orchard-service.exe, orchard-app.exe
+  2. cargo about generate -> installer/THIRD-PARTY-NOTICES.txt (installer/about.toml, about.hbs)
+  3. Downloads the WinFsp MSI into installer/deps/ and checks its SHA-256
+  4. wix build installer/Orchard.wxs  -> dist/Orchard-<version>-x64.msi
+  5. wix msi validate (ICE checks)
+  6. wix build installer/Bundle.wxs   -> dist/OrchardSetup-<version>-x64.exe
+  7. dist/SHA256SUMS.txt for the MSI and the setup program (not for stub builds)
 
   The version comes from [workspace.package] in the root Cargo.toml.
   Needs the WiX v6 .NET tool:  dotnet tool install --global wix --version 6.0.2
+  Needs cargo-about:           cargo install cargo-about --locked --version 0.9.3
 
 .PARAMETER Stub
   Local validation only. Replaces missing binaries and icons with placeholders
-  so that the installer itself can be built and validated. Output file names
-  end in "-stub". Never ship a stub build.
+  so that the installer itself can be built and validated. Outputs go to
+  dist/stub/ and their names end in "-stub". No SHA256SUMS.txt is written.
+  If cargo-about is missing, the committed THIRD-PARTY-NOTICES.txt is used.
+  Never ship a stub build.
 
 .PARAMETER SkipCargo
   Do not run cargo. Use the binaries that are already in target/release.
@@ -44,6 +49,9 @@ $WinFspMsiName = 'winfsp-2.2.26323.msi'
 $WinFspUrl     = "https://github.com/winfsp/winfsp/releases/download/v2.2/$WinFspMsiName"
 $WinFspSha256  = '36CE01F9EEDBBE6842B7FB4BEDC79D7D4F71983E8ACEB6877B46A07B331C7E19'
 
+# cargo-about version that installer/about.toml and about.hbs are written for.
+$CargoAboutVersion = '0.9.3'
+
 # Cargo package -> binary. Package names follow the workspace plan.
 $Binaries = [ordered]@{
     'orchardfs-cli'     = 'orchard.exe'
@@ -54,6 +62,8 @@ $Binaries = [ordered]@{
 $InstallerDir = $PSScriptRoot
 $Root         = Split-Path -Parent $InstallerDir
 $DistDir      = Join-Path $Root 'dist'
+$OutDir       = if ($Stub) { Join-Path $DistDir 'stub' } else { $DistDir }
+$NoticesFile  = Join-Path $InstallerDir 'THIRD-PARTY-NOTICES.txt'
 $DepsDir      = Join-Path $InstallerDir 'deps'
 $AssetsDir    = Join-Path $Root 'assets\brand'
 
@@ -85,6 +95,61 @@ function Find-Wix {
     $toolPath = Join-Path $env:USERPROFILE '.dotnet\tools\wix.exe'
     if (Test-Path $toolPath) { return $toolPath }
     throw 'WiX not found. Install it with: dotnet tool install --global wix --version 6.0.2'
+}
+
+# Checks the cargo-about JSON before the notices are rendered:
+# - about.hbs leaves out license entries whose first crate is an Orchard
+#   workspace crate, so an entry must not mix Orchard and third-party crates;
+# - a third-party crate must have its own license file (with its copyright
+#   line) unless the license text has no copyright line to fill in.
+# Returns the number of third-party crates.
+function Test-NoticeData([string] $JsonPath) {
+    $canonicalOk = 'Apache-2.0', 'MPL-2.0', 'GPL-3.0', 'GPL-3.0-only', 'GPL-3.0-or-later',
+        'CC0-1.0', 'Unlicense', 'MIT-0', '0BSD', 'BSL-1.0'
+    $data = Get-Content $JsonPath -Raw -Encoding utf8 | ConvertFrom-Json
+    $problems = @()
+    foreach ($lic in $data.licenses) {
+        $own = @($lic.used_by | Where-Object { -not $_.crate.source })
+        $ext = @($lic.used_by | Where-Object { $_.crate.source })
+        $names = ($ext | ForEach-Object { "$($_.crate.name) $($_.crate.version)" }) -join ', '
+        if ($own.Count -gt 0 -and $ext.Count -gt 0) {
+            $problems += "$($lic.id): Orchard and third-party crates share one entry ($names)."
+        }
+        if ($ext.Count -gt 0 -and -not $lic.source_path -and $canonicalOk -notcontains $lic.id) {
+            $problems += "$($lic.id): no license file found for $names. Add a clarification to installer/about.toml."
+        }
+    }
+    if ($problems) { throw "THIRD-PARTY-NOTICES check failed:`n  $($problems -join "`n  ")" }
+    return @($data.crates | Where-Object { $_.package.source }).Count
+}
+
+# Regenerates installer/THIRD-PARTY-NOTICES.txt with cargo-about.
+function Update-ThirdPartyNotices {
+    $aboutVersion = (& cargo about --version 2>$null) -join ' '
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo-about not found. Install it with: cargo install cargo-about --locked --version $CargoAboutVersion"
+    }
+    if ($aboutVersion -notmatch "\b$([regex]::Escape($CargoAboutVersion))\b") {
+        Write-Warning "cargo-about $CargoAboutVersion expected, found '$aboutVersion'. The notices can differ."
+    }
+    # --workspace: all workspace members. about.toml limits the graph to the
+    # Windows target and leaves out build and dev dependencies.
+    $common = @('about', 'generate', '--workspace', '--locked', '--fail',
+        '--manifest-path', (Join-Path $Root 'Cargo.toml'),
+        '--config', (Join-Path $InstallerDir 'about.toml'))
+    $json = Join-Path $ObjDir 'about.json'
+    Invoke-Native 'cargo' ($common + @('--format', 'json', '--output-file', $json))
+    $count = Test-NoticeData $json
+    $rendered = Join-Path $ObjDir 'THIRD-PARTY-NOTICES.txt'
+    Invoke-Native 'cargo' ($common + @('--output-file', $rendered, (Join-Path $InstallerDir 'about.hbs')))
+    $text = [System.IO.File]::ReadAllText($rendered) -replace "`r`n", "`n"
+    $old = if (Test-Path $NoticesFile) { [System.IO.File]::ReadAllText($NoticesFile) -replace "`r`n", "`n" } else { '' }
+    if ($text -ceq $old) {
+        Write-Step "THIRD-PARTY-NOTICES.txt is up to date ($count third-party crates)"
+    } else {
+        [System.IO.File]::WriteAllText($NoticesFile, $text, [System.Text.UTF8Encoding]::new($false))
+        Write-Step "THIRD-PARTY-NOTICES.txt regenerated ($count third-party crates). Commit the change."
+    }
 }
 
 # Writes a 64x64 placeholder PNG (Stub builds only).
@@ -147,7 +212,7 @@ function Get-ExtArgs([string[]] $Names) {
 }
 
 # --- Rust binaries -----------------------------------------------------------
-$metadataJson = & cargo metadata --no-deps --format-version 1 --manifest-path (Join-Path $Root 'Cargo.toml')
+$metadataJson = & cargo metadata --no-deps --format-version 1 --locked --manifest-path (Join-Path $Root 'Cargo.toml')
 if ($LASTEXITCODE -eq 0) {
     $metadata = $metadataJson | ConvertFrom-Json
     $TargetDir = $metadata.target_directory
@@ -162,7 +227,11 @@ if ($LASTEXITCODE -eq 0) {
 }
 $ReleaseDir = Join-Path $TargetDir 'release'
 $ObjDir = Join-Path $TargetDir 'installer'
-New-Item -ItemType Directory -Force $ObjDir, $DistDir, $DepsDir | Out-Null
+New-Item -ItemType Directory -Force $ObjDir, $OutDir, $DepsDir | Out-Null
+if (-not $Stub) {
+    # Older versions of this script wrote stub outputs next to the real ones.
+    Get-ChildItem $DistDir -File -Filter '*-stub.*' | Remove-Item -Force
+}
 
 $toBuild = @($Binaries.Keys | Where-Object { $workspacePackages -contains $_ })
 foreach ($pkg in $Binaries.Keys) {
@@ -171,8 +240,8 @@ foreach ($pkg in $Binaries.Keys) {
     }
 }
 if (-not $SkipCargo -and $toBuild.Count -gt 0) {
-    Write-Step "cargo build --release -p $($toBuild -join ' -p ')"
-    Invoke-Native 'cargo' (@('build', '--release', '--manifest-path', (Join-Path $Root 'Cargo.toml')) + ($toBuild | ForEach-Object { '-p'; $_ }))
+    Write-Step "cargo build --release --locked -p $($toBuild -join ' -p ')"
+    Invoke-Native 'cargo' (@('build', '--release', '--locked', '--manifest-path', (Join-Path $Root 'Cargo.toml')) + ($toBuild | ForEach-Object { '-p'; $_ }))
 }
 
 $BinDir = Join-Path $ObjDir 'bin'
@@ -193,6 +262,18 @@ if ($missing) {
     $stubExe = Join-Path $ObjDir 'stub.exe'
     Invoke-Native 'rustc' @('-O', '--edition', '2021', '-o', $stubExe, $stubSrc)
     foreach ($exe in $missing) { Copy-Item $stubExe (Join-Path $BinDir $exe) }
+}
+
+# --- Third-party notices -----------------------------------------------------
+if ($workspacePackages.Count -gt 0) {
+    try {
+        Update-ThirdPartyNotices
+    } catch {
+        if (-not $Stub) { throw }
+        Write-Warning "STUB: notices not regenerated, using the committed file. $_"
+    }
+} else {
+    Write-Warning 'STUB: the workspace does not load; using the committed THIRD-PARTY-NOTICES.txt.'
 }
 
 # --- Icons and logo ----------------------------------------------------------
@@ -243,7 +324,7 @@ if ((Test-Path $WinFspMsi) -and (Get-FileHash $WinFspMsi -Algorithm SHA256).Hash
 }
 
 # --- MSI -----------------------------------------------------------------------
-$MsiPath = Join-Path $DistDir "Orchard-$Version-x64$Suffix.msi"
+$MsiPath = Join-Path $OutDir "Orchard-$Version-x64$Suffix.msi"
 Write-Step "wix build -> $MsiPath"
 Invoke-Native $Wix (@('build', (Join-Path $InstallerDir 'Orchard.wxs'),
         '-arch', 'x64',
@@ -266,7 +347,7 @@ if (-not $SkipValidation) {
 }
 
 # --- Bundle --------------------------------------------------------------------
-$BundlePath = Join-Path $DistDir "OrchardSetup-$Version-x64$Suffix.exe"
+$BundlePath = Join-Path $OutDir "OrchardSetup-$Version-x64$Suffix.exe"
 Write-Step "wix build -> $BundlePath"
 Invoke-Native $Wix (@('build', (Join-Path $InstallerDir 'Bundle.wxs'),
         '-arch', 'x64',
@@ -280,8 +361,20 @@ Invoke-Native $Wix (@('build', (Join-Path $InstallerDir 'Bundle.wxs'),
         '-pdb', (Join-Path $ObjDir 'OrchardSetup.wixpdb'),
         '-o', $BundlePath) + (Get-ExtArgs 'WixToolset.Util.wixext', 'WixToolset.BootstrapperApplications.wixext'))
 
-Write-Step 'Done'
+# --- Checksums -----------------------------------------------------------------
+# sha256sum format. Only real builds get dist/SHA256SUMS.txt, and it lists only
+# the two files of this build.
+if (-not $Stub) {
+    $sums = foreach ($f in $MsiPath, $BundlePath) {
+        '{0}  {1}' -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path $f -Leaf)
+    }
+    $SumsPath = Join-Path $DistDir 'SHA256SUMS.txt'
+    [System.IO.File]::WriteAllText($SumsPath, (($sums -join "`n") + "`n"))
+    Write-Step "SHA256SUMS.txt -> $SumsPath"
+}
+
+Write-Step "Done$(if ($Stub) { ' - STUB build in dist\stub, do not ship' })"
 foreach ($f in $MsiPath, $BundlePath) {
     $item = Get-Item $f
-    '{0}  {1,10} bytes  {2}' -f (Get-FileHash $f -Algorithm SHA256).Hash, $item.Length, $item.Name | Write-Host
+    '{0}  {1,10} bytes  {2}' -f (Get-FileHash $f -Algorithm SHA256).Hash, $item.Length, $item.FullName | Write-Host
 }
