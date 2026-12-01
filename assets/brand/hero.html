@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- Source of hero.png (1280 x 640). Render: python assets/brand/build.py --hero -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Orchard hero</title>
+<style>
+  html, body { margin: 0; width: 1280px; height: 640px; overflow: hidden; }
+  body {
+    background: #063725;
+    color: #F2F6F1;
+    font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    display: grid;
+    grid-template-columns: 560px 1fr;
+    align-items: center;
+    padding: 0 72px 0 88px;
+    box-sizing: border-box;
+    position: relative;
+  }
+  /* A planted orchard seen from above: rows of tile leaves, quiet, in the background. */
+  .rows { position: absolute; inset: 0; opacity: 0.035; pointer-events: none; }
+  .copy img { height: 64px; display: block; margin-bottom: 44px; }
+  h1 { font-weight: 600; font-size: 54px; line-height: 62px; letter-spacing: -0.015em; margin: 0 0 20px; }
+  p { font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif; font-size: 21px; line-height: 31px; color: #BFD3C6; margin: 0; max-width: 36ch; }
+  .explorer {
+    justify-self: end;
+    width: 520px;
+    background: #F3F5F4;
+    color: #161C19;
+    border-radius: 10px;
+    box-shadow: 0 30px 60px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    overflow: hidden;
+    position: relative;
+  }
+  .bar { height: 44px; display: flex; align-items: center; padding: 0 18px; gap: 10px; background: #E9EDEB; font-size: 14px; color: #57605B; }
+  .bar .crumb { background: #FFFFFF; border-radius: 4px; padding: 5px 12px; flex: 1; color: #161C19; }
+  .section { padding: 20px 24px 8px; font-size: 14px; font-weight: 600; }
+  .drives { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 4px 24px 26px; }
+  .drive { display: grid; grid-template-columns: 56px 1fr; gap: 4px 14px; align-items: center; padding: 12px; border-radius: 6px; }
+  .drive.sel { background: #D7E9DF; box-shadow: inset 0 0 0 1px #9CC7AE; }
+  .drive img, .drive .win { grid-row: span 3; width: 56px; height: 56px; }
+  .name { font-size: 14px; white-space: nowrap; }
+  .meter { height: 6px; background: #D5DAD7; border-radius: 3px; overflow: hidden; }
+  .meter i { display: block; height: 100%; background: #006A47; }
+  .free { font-size: 12px; color: #57605B; white-space: nowrap; }
+</style>
+</head>
+<body>
+  <svg class="rows" viewBox="0 0 1280 640" aria-hidden="true">
+    <defs>
+      <path id="leaf" d="M24,0 H34 V10 A24,24 0 0 1 10,34 H0 V24 A24,24 0 0 1 24,0 Z" fill="#F2F6F1"/>
+      <pattern id="grid" width="84" height="84" patternUnits="userSpaceOnUse" patternTransform="translate(-20 6)">
+        <use href="#leaf"/>
+      </pattern>
+    </defs>
+    <rect width="1280" height="640" fill="url(#grid)"/>
+  </svg>
+
+  <div class="copy">
+    <img src="lockup-on-dark.svg" alt="Orchard">
+    <h1>Mac drives,<br>at home on Windows.</h1>
+    <p>Plug in an APFS or Mac OS Extended drive. It opens in File Explorer like any other.</p>
+  </div>
+
+  <div class="explorer" aria-hidden="true">
+    <div class="bar"><span class="crumb">This PC</span></div>
+    <div class="section">Devices and drives</div>
+    <div class="drives">
+      <div class="drive">
+        <svg class="win" viewBox="0 0 56 56"><rect x="4" y="18" width="48" height="26" rx="4" fill="#E9ECEA" stroke="#66736C" stroke-width="1.2"/><rect x="38" y="35" width="8" height="3" rx="1.5" fill="#8C9891"/></svg>
+        <span class="name">Local Disk (C:)</span>
+        <span class="meter"><i style="width:58%; background:#7A8580"></i></span>
+        <span class="free">201 GB free of 476 GB</span>
+      </div>
+      <div class="drive sel">
+        <img src="png/drive-64.png" alt="">
+        <span class="name">Mac SSD (M:)</span>
+        <span class="meter"><i style="width:39%"></i></span>
+        <span class="free">570 GB free of 931 GB</span>
+      </div>
+      <div class="drive">
+        <img src="png/drive-64.png" alt="">
+        <span class="name">Photos 2014 (N:)</span>
+        <span class="meter"><i style="width:90%; background:#C42B1C"></i></span>
+        <span class="free">5.47 GB free of 57.1 GB</span>
+      </div>
+      <div class="drive">
+        <img src="png/drive-64.png" alt="">
+        <span class="name">Backups (O:)</span>
+        <span class="meter"><i style="width:72%"></i></span>
+        <span class="free">382 GB free of 1.36 TB</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

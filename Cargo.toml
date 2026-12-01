@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*"]
+members = ["crates/*", "app/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,5 +10,5 @@ repository = "https://github.com/azharudh33n/orchardfs"
 rust-version = "1.87"
 
 [workspace.dependencies]
-macmount-vfs = { path = "crates/vfs" }
+orchardfs-vfs = { path = "crates/vfs" }
 thiserror = "2"

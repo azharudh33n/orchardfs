@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Orchard</title>
+  <script src="boot.js"></script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="shell">
+    <nav class="nav" aria-label="Orchard">
+      <ul class="nav-list">
+        <li><a class="nav-item" href="#drives" data-page="drives" data-key="nav-drives">
+          <span class="glyph" aria-hidden="true">&#xEDA2;</span><span class="nav-label">Drives</span></a></li>
+        <li><a class="nav-item" href="#settings" data-page="settings" data-key="nav-settings">
+          <span class="glyph" aria-hidden="true">&#xE713;</span><span class="nav-label">Settings</span></a></li>
+      </ul>
+      <p class="nav-status" id="nav-status" role="status"></p>
+    </nav>
+    <main class="content" id="content" tabindex="-1">
+      <div class="page" id="page"></div>
+    </main>
+  </div>
+  <dialog class="dialog" id="unlock" aria-labelledby="unlock-title" aria-describedby="unlock-desc">
+    <form method="dialog" class="dialog-form" autocomplete="off">
+      <div class="dialog-body">
+        <h2 class="dialog-title" id="unlock-title">Unlock volume</h2>
+        <p id="unlock-desc">Enter the password that was set for this volume on the Mac. Orchard doesn't save it.</p>
+        <label class="field-label" for="unlock-password">Password</label>
+        <div class="password">
+          <input id="unlock-password" type="password" autocomplete="off" spellcheck="false" aria-describedby="unlock-error" aria-invalid="false">
+          <button type="button" class="reveal" id="unlock-reveal" aria-label="Show password" aria-pressed="false" aria-controls="unlock-password"><span class="glyph" aria-hidden="true">&#xE7B3;</span></button>
+        </div>
+        <p class="field-error" id="unlock-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer">
+        <button type="submit" class="btn accent" id="unlock-ok" disabled><span>Unlock</span></button>
+        <button type="button" class="btn" id="unlock-cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <div class="sr-only" id="announcer" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,592 @@
+/* Orchard: Windows 11 Fluent look. Restrained colour: Fluent neutrals, Orchard green as the one accent. */
+
+:root {
+  color-scheme: light dark;
+  --font-text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-small: "Segoe UI Variable Small", "Segoe UI", system-ui, sans-serif;
+  --font-icons: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+
+  --radius-control: 4px;
+  --radius-card: 8px;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Light */
+  --bg-solid: #F2F4F3;
+  --layer: rgba(255, 255, 255, 0.5);
+  --layer-stroke: rgba(0, 0, 0, 0.0578);
+  --card: rgba(255, 255, 255, 0.72);
+  --card-stroke: rgba(0, 0, 0, 0.0578);
+  --divider: rgba(0, 0, 0, 0.0803);
+  --text-1: #161D19;
+  --text-2: #57605B;
+  --text-disabled: rgba(0, 0, 0, 0.38);
+  --accent: #006A47;
+  --accent-hover: #0D7A54;
+  --accent-pressed: #00583B;
+  --on-accent: #F4FAF6;
+  --accent-text: #006A47;
+  --accent-subtle: rgba(0, 106, 71, 0.1);
+  --control: rgba(255, 255, 255, 0.7);
+  --control-hover: rgba(249, 249, 249, 0.5);
+  --control-pressed: rgba(249, 249, 249, 0.3);
+  --control-stroke: rgba(0, 0, 0, 0.0578);
+  --control-stroke-bottom: rgba(0, 0, 0, 0.1622);
+  --subtle-hover: rgba(0, 0, 0, 0.0373);
+  --subtle-pressed: rgba(0, 0, 0, 0.0241);
+  --track: rgba(0, 0, 0, 0.12);
+  --switch-off-stroke: rgba(0, 0, 0, 0.6063);
+  --switch-off-knob: rgba(0, 0, 0, 0.6063);
+  --critical: #C42B1C;
+  --critical-bg: #FDE7E9;
+  --caution: #9D5D00;
+  --caution-bg: #FFF4CE;
+  --success: #0F7B0F;
+  --success-bg: #DFF6DD;
+  --focus-outer: rgba(0, 0, 0, 0.9);
+  --focus-inner: #FFFFFF;
+  --dialog-bg: #FBFCFB;
+  --dialog-footer: #F2F4F3;
+  --dialog-stroke: rgba(0, 0, 0, 0.0578);
+  --input-focus-bg: #FFFFFF;
+  --smoke: rgba(0, 0, 0, 0.3);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-solid: #1C201E;
+    --layer: rgba(58, 58, 58, 0.3);
+    --layer-stroke: rgba(0, 0, 0, 0.1);
+    --card: rgba(255, 255, 255, 0.0512);
+    --card-stroke: rgba(0, 0, 0, 0.1);
+    --divider: rgba(255, 255, 255, 0.0837);
+    --text-1: #F1F5F2;
+    --text-2: #C2CAC5;
+    --text-disabled: rgba(255, 255, 255, 0.36);
+    --accent: #75D079;
+    --accent-hover: #86D98A;
+    --accent-pressed: #68BC6C;
+    --on-accent: #08170D;
+    --accent-text: #8FDC92;
+    --accent-subtle: rgba(117, 208, 121, 0.14);
+    --control: rgba(255, 255, 255, 0.0605);
+    --control-hover: rgba(255, 255, 255, 0.0837);
+    --control-pressed: rgba(255, 255, 255, 0.0326);
+    --control-stroke: rgba(255, 255, 255, 0.0698);
+    --control-stroke-bottom: rgba(255, 255, 255, 0.0698);
+    --subtle-hover: rgba(255, 255, 255, 0.0605);
+    --subtle-pressed: rgba(255, 255, 255, 0.0419);
+    --track: rgba(255, 255, 255, 0.16);
+    --switch-off-stroke: rgba(255, 255, 255, 0.6047);
+    --switch-off-knob: rgba(255, 255, 255, 0.786);
+    --critical: #FF99A4;
+    --critical-bg: #442726;
+    --caution: #FCE100;
+    --caution-bg: #433519;
+    --success: #6CCB5F;
+    --success-bg: #393D1B;
+    --focus-outer: #FFFFFF;
+    --focus-inner: rgba(0, 0, 0, 0.7);
+    --dialog-bg: #2B2D2C;
+    --dialog-footer: #222423;
+    --dialog-stroke: rgba(117, 117, 117, 0.4);
+    --input-focus-bg: rgba(30, 30, 30, 0.7);
+    --smoke: rgba(0, 0, 0, 0.4);
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body { height: 100%; margin: 0; }
+
+body {
+  background: var(--bg-solid);
+  color: var(--text-1);
+  font: 14px/20px var(--font-text);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+
+/* Windows 11: Mica shows through. */
+html.mica body { background: transparent; }
+
+h1, h2, h3, p { margin: 0; }
+
+a { color: var(--accent-text); }
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+.glyph {
+  font-family: var(--font-icons);
+  font-style: normal;
+  font-weight: normal;
+  line-height: 1;
+  speak: never;
+}
+
+:focus { outline: none; }
+:focus-visible {
+  outline: 2px solid var(--focus-outer);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 1px var(--focus-inner);
+}
+
+/* ------------------------------------------------------------------ shell */
+
+.shell {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  height: 100%;
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 4px 12px;
+  min-width: 0;
+}
+
+.nav-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+
+.nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-control);
+  color: var(--text-1);
+  text-decoration: none;
+  transition: background-color 120ms var(--ease-out);
+}
+.nav-item .glyph { font-size: 16px; width: 16px; }
+.nav-item:hover { background: var(--subtle-hover); }
+.nav-item:active { background: var(--subtle-pressed); }
+.nav-item[aria-current="page"] { background: var(--subtle-hover); }
+/* Fluent NavigationView selection pill. */
+.nav-item[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 50%;
+  width: 3px; height: 16px;
+  margin-top: -8px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.nav-status {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  font: 12px/16px var(--font-small);
+  color: var(--text-2);
+}
+.nav-status .dot {
+  flex: none;
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--text-2);
+}
+.nav-status.ok .dot { background: var(--accent); }
+.nav-status.down .dot { background: var(--critical); }
+
+.content {
+  min-width: 0;
+  overflow-y: auto;
+  background: var(--layer);
+  border-top: 1px solid var(--layer-stroke);
+  border-left: 1px solid var(--layer-stroke);
+  border-top-left-radius: 8px;
+  scrollbar-gutter: stable;
+}
+
+.page {
+  max-width: 880px;
+  padding: 28px 40px 40px;
+}
+
+.page-title {
+  font: 600 28px/36px var(--font-display);
+  margin-bottom: 20px;
+}
+
+.section-title {
+  font: 600 14px/20px var(--font-text);
+  margin: 24px 0 8px;
+}
+
+/* ---------------------------------------------------------------- controls */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 96px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--control-stroke);
+  border-bottom-color: var(--control-stroke-bottom);
+  border-radius: var(--radius-control);
+  background: var(--control);
+  color: var(--text-1);
+  font: 14px/20px var(--font-text);
+  white-space: nowrap;
+  transition: background-color 120ms var(--ease-out);
+}
+.btn .glyph { font-size: 14px; }
+.btn:hover { background: var(--control-hover); }
+.btn:active { background: var(--control-pressed); color: var(--text-2); }
+.btn:disabled { color: var(--text-disabled); background: var(--control); }
+
+.btn.accent {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: rgba(255, 255, 255, 0.08);
+  border-bottom-color: rgba(0, 0, 0, 0.4);
+}
+.btn.accent:hover { background: var(--accent-hover); }
+.btn.accent:active { background: var(--accent-pressed); color: var(--on-accent); }
+.btn.accent:disabled { background: var(--text-disabled); color: var(--bg-solid); border-color: transparent; }
+
+.btn[aria-busy="true"] { cursor: progress; }
+
+.link-btn {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--accent-text);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.link-btn:hover { text-decoration-thickness: 2px; }
+
+/* Toggle switch: <label class="switch"><input type="checkbox" role="switch"></label> */
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-direction: row-reverse;
+}
+.switch-state { min-width: 22px; text-align: right; }
+.switch input {
+  appearance: none;
+  margin: 0;
+  position: relative;
+  width: 40px; height: 20px;
+  border-radius: 10px;
+  border: 1px solid var(--switch-off-stroke);
+  background: transparent;
+  transition: background-color 120ms var(--ease-out);
+}
+.switch input::after {
+  content: "";
+  position: absolute;
+  top: 3px; left: 3px;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--switch-off-knob);
+  transition: transform 160ms var(--ease-out);
+}
+.switch input:hover { background: var(--subtle-hover); }
+.switch input:checked { background: var(--accent); border-color: var(--accent); }
+.switch input:checked::after { transform: translateX(20px); background: var(--on-accent); }
+.switch input:checked:hover { background: var(--accent-hover); }
+.switch input:disabled { opacity: 0.45; }
+.switch input:focus-visible { outline-offset: 2px; }
+
+/* ----------------------------------------------------------------- infobar */
+
+.infobars { display: grid; gap: 8px; margin-bottom: 16px; }
+.infobar {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 8px 13px 16px;
+  border: 1px solid var(--card-stroke);
+  border-radius: var(--radius-control);
+  background: var(--caution-bg);
+}
+.infobar.error { background: var(--critical-bg); }
+.infobar.success { background: var(--success-bg); }
+.infobar-icon { font-size: 16px; margin-top: 2px; color: var(--caution); }
+.infobar.error .infobar-icon { color: var(--critical); }
+.infobar.success .infobar-icon { color: var(--success); }
+.infobar-text { flex: 1; }
+.infobar-close {
+  flex: none;
+  width: 32px; height: 32px;
+  margin: -6px 0;
+  border: 0; border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-1);
+}
+.infobar-close:hover { background: var(--subtle-hover); }
+.infobar-close .glyph { font-size: 12px; }
+
+/* ------------------------------------------------------------------- disks */
+
+.disks { display: grid; gap: 16px; }
+
+.disk {
+  border: 1px solid var(--card-stroke);
+  border-radius: var(--radius-card);
+  background: var(--card);
+}
+
+.disk-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 16px 14px 20px;
+}
+.disk-head img { flex: none; width: 32px; height: 32px; }
+.disk-title { flex: 1; min-width: 0; }
+.disk-name { font: 600 14px/20px var(--font-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.caption { font: 12px/16px var(--font-small); color: var(--text-2); }
+
+.volumes { list-style: none; margin: 0; padding: 0; }
+
+.volume {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 16px;
+  row-gap: 12px;
+  padding: 14px 16px 14px 14px;
+  border-top: 1px solid var(--divider);
+}
+
+/* The drive-letter tile: the one bold element. It tells the state at a glance. */
+.tile {
+  width: 44px; height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  border: 1px dashed var(--switch-off-stroke);
+  color: var(--text-2);
+}
+.tile .glyph { font-size: 18px; }
+.tile.mounted {
+  border: 0;
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+  font: 600 20px/1 var(--font-display);
+  letter-spacing: -0.01em;
+}
+.tile.locked { border: 1px solid var(--divider); background: var(--subtle-hover); color: var(--text-1); }
+.tile.unavailable { color: var(--caution); background: var(--caution-bg); border-color: transparent; }
+
+.vol-info { min-width: 0; display: grid; gap: 4px; }
+.vol-line { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.vol-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vol-fs { flex: none; font: 12px/16px var(--font-small); color: var(--text-2); }
+
+.vol-state { display: flex; flex-wrap: wrap; align-items: center; column-gap: 16px; row-gap: 4px; }
+.state-text { color: var(--text-1); }
+.usage .caption { white-space: nowrap; }
+
+.usage { display: flex; align-items: center; gap: 10px; }
+.bar {
+  display: block;
+  flex: none;
+  width: 140px; height: 4px;
+  border-radius: 2px;
+  background: var(--track);
+  overflow: hidden;
+}
+.bar-fill {
+  display: block;
+  height: 100%;
+  width: calc(var(--used, 0) * 100%);
+  border-radius: 2px;
+  background: var(--accent);
+}
+.bar.full .bar-fill { background: var(--critical); }
+
+.reason { color: var(--text-2); max-width: 60ch; }
+
+.vol-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* ------------------------------------------------------- empty and errors */
+
+.state-page {
+  min-height: calc(100vh - 140px);
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  text-align: center;
+  gap: 8px;
+  padding-bottom: 40px;
+}
+.state-page svg { width: 200px; height: auto; margin-bottom: 16px; }
+.state-page h2 { font: 600 20px/28px var(--font-display); }
+.state-page p { color: var(--text-2); max-width: 46ch; text-wrap: balance; }
+.state-page .btn { margin-top: 16px; }
+.state-page .caption { margin-top: 4px; }
+.detail { font: 12px/16px var(--font-small); color: var(--text-2); max-width: 60ch; }
+
+.art-line { stroke: var(--text-2); }
+.art-fill { fill: var(--card); }
+.art-dim { stroke: var(--text-disabled); }
+.art-sprout { fill: #76BB40; }
+.art-grove { fill: #006A47; }
+
+.ring {
+  width: 32px; height: 32px;
+  border-radius: 50%;
+  border: 3px solid var(--track);
+  border-top-color: var(--accent);
+  animation: spin 900ms linear infinite;
+  margin-bottom: 8px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.fade-in { animation: fade 200ms var(--ease-out) both; }
+.delay { animation-delay: 400ms; }
+@keyframes fade { from { opacity: 0; } }
+
+/* ---------------------------------------------------------------- settings */
+
+.cards { display: grid; gap: 4px; }
+
+.card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 68px;
+  padding: 12px 16px 12px 20px;
+  border: 1px solid var(--card-stroke);
+  border-radius: var(--radius-card);
+  background: var(--card);
+}
+.card > .glyph { flex: none; font-size: 20px; width: 20px; }
+.card-text { flex: 1; min-width: 0; }
+.card-text .caption { margin-top: 2px; }
+.card.disabled .card-text { color: var(--text-disabled); }
+.card.disabled .caption { color: var(--text-disabled); }
+
+.note { font: 12px/16px var(--font-small); color: var(--text-2); margin: -2px 0 8px; }
+
+.about { align-items: flex-start; padding-top: 20px; padding-bottom: 20px; }
+.about img { width: 48px; height: 48px; flex: none; }
+.about h3 { font: 600 20px/28px var(--font-display); }
+.about .tagline { color: var(--text-2); margin-bottom: 12px; }
+.about dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0 0 12px; }
+.about dt { color: var(--text-2); }
+.about dd { margin: 0; user-select: text; }
+.links { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+
+.legal { display: grid; gap: 8px; color: var(--text-2); }
+.legal p { max-width: 75ch; }
+
+/* ------------------------------------------------------------ unlock dialog */
+/* Fluent ContentDialog. A modal here because the password must be entered before anything else can happen. */
+
+.dialog {
+  width: min(448px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--dialog-stroke);
+  border-radius: var(--radius-card);
+  background: var(--dialog-bg);
+  color: var(--text-1);
+  box-shadow: 0 32px 64px rgba(0, 0, 0, 0.19), 0 2px 21px rgba(0, 0, 0, 0.15);
+}
+.dialog[open] { animation: dialog-in 200ms var(--ease-out) both; }
+@keyframes dialog-in { from { opacity: 0; transform: scale(1.04); } }
+.dialog::backdrop { background: var(--smoke); }
+.dialog-form { margin: 0; }
+.dialog-body { padding: 24px; display: grid; gap: 8px; }
+.dialog-title { font: 600 20px/28px var(--font-display); margin-bottom: 4px; }
+.field-label { margin-top: 12px; }
+.password {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  border: 1px solid var(--control-stroke);
+  border-bottom: 1px solid var(--switch-off-stroke);
+  border-radius: var(--radius-control);
+  background: var(--control);
+}
+.password:hover { background: var(--control-hover); }
+.password:focus-within {
+  background: var(--input-focus-bg);
+  border-bottom: 2px solid var(--accent);
+}
+.password input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text-1);
+  font: 14px/20px var(--font-text);
+  user-select: text;
+}
+.password input:focus-visible { outline: none; box-shadow: none; }
+/* We draw our own reveal button. */
+.password input::-ms-reveal { display: none; }
+.reveal {
+  flex: none;
+  width: 30px; height: 24px;
+  margin-right: 3px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-2);
+}
+.reveal:hover { background: var(--subtle-hover); }
+.reveal[aria-pressed="true"] { color: var(--accent-text); }
+.reveal .glyph { font-size: 14px; }
+.password:has(input[aria-invalid="true"]) { border-bottom-color: var(--critical); }
+.field-error { display: flex; gap: 6px; color: var(--critical); font: 12px/16px var(--font-small); }
+.field-error[hidden] { display: none; }
+.dialog-footer {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 24px;
+  border-top: 1px solid var(--card-stroke);
+  background: var(--dialog-footer);
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+}
+.dialog-footer .btn { min-width: 0; }
+
+/* -------------------------------------------------------------- responsive */
+
+@media (max-width: 760px) {
+  .shell { grid-template-columns: 48px 1fr; }
+  .nav-item { padding: 0; justify-content: center; }
+  .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .nav-status { justify-content: center; padding: 0; }
+  .nav-status .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .page { padding: 20px 20px 32px; }
+}
+
+@media (max-width: 640px) {
+  .volume { grid-template-columns: 44px minmax(0, 1fr); }
+  .vol-actions { grid-column: 2; justify-content: flex-start; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation-duration: 0ms !important; }
+  .ring { animation: spin 2400ms linear infinite !important; }
+}
+
+@media (forced-colors: active) {
+  .bar { border: 1px solid CanvasText; }
+  .bar-fill { background: Highlight; forced-color-adjust: none; }
+  .nav-item[aria-current="page"]::before { background: Highlight; }
+  .tile { border: 1px solid CanvasText; }
+}

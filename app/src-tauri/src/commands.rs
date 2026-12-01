@@ -1,0 +1,188 @@
+//! Tauri commands called by the frontend.
+
+use std::process::Command;
+
+use orchardfs_ipc::{Request, Response, Settings};
+use serde::Serialize;
+use tauri::{AppHandle, State};
+use tauri_plugin_autostart::ManagerExt;
+
+use crate::ipc::{self, IpcError, Service, Snapshot};
+
+pub const REPO_URL: &str = "https://github.com/azharudh33n/orchardfs";
+
+#[derive(Debug, Serialize)]
+pub struct CmdError {
+    /// `not_running`, `service`, `protocol`, `io` or `app`.
+    kind: &'static str,
+    message: String,
+}
+
+impl From<IpcError> for CmdError {
+    fn from(e: IpcError) -> Self {
+        let kind = match e {
+            IpcError::NotRunning => "not_running",
+            IpcError::Service(_) => "service",
+            IpcError::Protocol(_) => "protocol",
+            IpcError::Io(_) => "io",
+        };
+        Self {
+            kind,
+            message: e.to_string(),
+        }
+    }
+}
+
+fn app_error(message: impl Into<String>) -> CmdError {
+    CmdError {
+        kind: "app",
+        message: message.into(),
+    }
+}
+
+fn expect_ok(r: Response) -> Result<(), CmdError> {
+    match r {
+        Response::Ok => Ok(()),
+        other => Err(app_error(format!(
+            "Unexpected answer from the Orchard service: {other:?}"
+        ))),
+    }
+}
+
+#[derive(Serialize)]
+pub struct AppInfo {
+    version: String,
+}
+
+#[tauri::command]
+pub fn app_info(app: AppHandle) -> AppInfo {
+    AppInfo {
+        version: app.package_info().version.to_string(),
+    }
+}
+
+#[tauri::command]
+pub fn snapshot(service: State<'_, Service>) -> Snapshot {
+    service.snapshot()
+}
+
+#[tauri::command]
+pub fn retry(service: State<'_, Service>) {
+    service.retry();
+}
+
+#[tauri::command]
+pub async fn mount(app: AppHandle, volume_id: String) -> Result<(), CmdError> {
+    expect_ok(
+        ipc::request_async(Request::Mount {
+            volume_id,
+            letter: None,
+        })
+        .await?,
+    )?;
+    ipc::refresh_disks(&app).await;
+    Ok(())
+}
+
+/// Unlock an encrypted volume and mount it. The password is passed straight to
+/// the service and dropped; it is never logged or kept.
+#[tauri::command]
+pub async fn unlock(app: AppHandle, volume_id: String, password: String) -> Result<(), CmdError> {
+    match ipc::request_async(Request::Unlock {
+        volume_id,
+        password,
+        letter: None,
+    })
+    .await?
+    {
+        Response::WrongPassword => Err(CmdError {
+            kind: "wrong_password",
+            message: "Wrong password. Try again.".into(),
+        }),
+        other => {
+            expect_ok(other)?;
+            ipc::refresh_disks(&app).await;
+            Ok(())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn unmount(app: AppHandle, volume_id: String) -> Result<(), CmdError> {
+    expect_ok(ipc::request_async(Request::Unmount { volume_id }).await?)?;
+    ipc::refresh_disks(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn eject(app: AppHandle, disk_id: String) -> Result<(), CmdError> {
+    expect_ok(ipc::request_async(Request::Eject { disk_id }).await?)?;
+    ipc::refresh_disks(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, CmdError> {
+    expect_ok(
+        ipc::request_async(Request::SetSettings {
+            settings: settings.clone(),
+        })
+        .await?,
+    )?;
+    let saved = settings.clone();
+    ipc::update(&app, move |s| s.settings = Some(saved));
+    Ok(settings)
+}
+
+/// Open a mounted volume in File Explorer.
+#[tauri::command]
+pub fn open_drive(letter: char) -> Result<(), CmdError> {
+    open_drive_letter(letter)
+}
+
+pub fn open_drive_letter(letter: char) -> Result<(), CmdError> {
+    if !letter.is_ascii_uppercase() {
+        return Err(app_error(format!("{letter:?} is not a drive letter.")));
+    }
+    Command::new("explorer.exe")
+        .arg(format!("{letter}:\\"))
+        .spawn()
+        .map(drop)
+        .map_err(|e| app_error(format!("Couldn't open File Explorer: {e}")))
+}
+
+/// Open one of the fixed project links in the default browser.
+#[tauri::command]
+pub fn open_link(target: String) -> Result<(), CmdError> {
+    let url = match target.as_str() {
+        "source" => REPO_URL.to_string(),
+        "issues" => format!("{REPO_URL}/issues"),
+        "license" => "https://www.gnu.org/licenses/gpl-3.0.html".to_string(),
+        "winfsp" => "https://github.com/winfsp/winfsp".to_string(),
+        _ => return Err(app_error("Unknown link.")),
+    };
+    Command::new("explorer.exe")
+        .arg(url)
+        .spawn()
+        .map(drop)
+        .map_err(|e| app_error(format!("Couldn't open the browser: {e}")))
+}
+
+#[tauri::command]
+pub fn autostart_enabled(app: AppHandle) -> Result<bool, CmdError> {
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|e| app_error(e.to_string()))
+}
+
+#[tauri::command]
+pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, CmdError> {
+    let launcher = app.autolaunch();
+    let result = if enabled {
+        launcher.enable()
+    } else {
+        launcher.disable()
+    };
+    result.map_err(|e| app_error(format!("Couldn't change the sign-in setting: {e}")))?;
+    launcher.is_enabled().map_err(|e| app_error(e.to_string()))
+}

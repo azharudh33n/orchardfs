@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Main window: core events and window APIs only. App commands are defined in src/commands.rs.","local":true,"windows":["main"],"permissions":["core:default"]}}
