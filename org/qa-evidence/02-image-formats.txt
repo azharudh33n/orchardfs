@@ -1,0 +1,13 @@
+## orchard info raw-copy.dmg
+C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\fmt\raw-copy.dmg
+  [0] p1       hfsplus ORCHARD                  size    67.1 MB  free    59.7 MB  ok
+  [0] block size 4096, case-insensitive, uuid -
+exit=0
+## orchard info raw-copy.iso
+C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\fmt\raw-copy.iso
+  [0] p1/v0    apfs    ORCHARD                  size    67.1 MB  free    60.0 MB  ok
+  [0] block size 4096, case-insensitive, uuid 3f721221e5fb4193860dad5b61b6ecf3
+exit=0
+## orchard info fake-udzo.dmg (zeros + 'koly' trailer, simulates a compressed UDIF image)
+orchard: no Mac volumes found on C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\fmt\fake-udzo.dmg (compressed .dmg images are not supported; convert with `hdiutil convert -format UDRW` or UDTO)
+exit=1

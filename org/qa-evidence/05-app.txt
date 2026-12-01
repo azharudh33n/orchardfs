@@ -1,0 +1,43 @@
+# 05 Tray/desktop app (installed C:\Program Files\Orchard\orchard-app.exe, launched non-elevated)
+# Driven with Windows UI Automation (scratchpad\qa\uia.ps1, uia-type.ps1); screenshots with scratchpad\qa\shot.ps1.
+
+## A. Against the REAL installed OrchardService (no Mac disk attached)
+Window "Orchard"; status bar "Orchard service 0.1.0" / "Service running" / "Connected to the Orchard service".
+Empty state: "Plug in a Mac drive". Screenshot: 05-app-no-disks.png
+(Mock service = app\src-tauri\examples\mock_service.rs reports service_version "0.1.0-mock"; the app showed "0.1.0" -> real service.)
+
+## B. Settings page (05-app-settings.png)
+Toggles: Mount drives automatically=On | Show hidden Mac files=Off | Notify me when a drive is ready=On | Start Orchard at sign-in=Off
+About: Orchard / Version 0.1.0 / Service 0.1.0 / License GPL-3.0-or-later / buttons Source code, Report a problem, License text
+  "Orchard uses WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos."             -> WinFsp notice PRESENT
+  "Orchard is not affiliated with Apple Inc. Mac, APFS and macOS are trademarks of Apple Inc."      -> Apple disclaimer PRESENT
+
+## C. Settings persistence
+Before: C:\ProgramData\Orchard\settings.json did not exist.
+Toggled Show hidden=On, Notify=Off, Start at sign-in=On ->
+  settings.json = {"auto_mount": true, "notify_on_mount": false, "show_hidden_files": true}
+  pipe get_settings returns the same; service log "settings changed"
+  HKCU\...\Run\Orchard = "C:\Program Files\Orchard\orchard-app.exe --hidden"
+Killed and relaunched app -> Settings shows Show hidden=On, Notify=Off, Start at sign-in=On (persisted)
+Toggled back -> settings.json = defaults; Run\Orchard removed.
+
+## D. With volumes (elevated session: OrchardService stopped, orchard-service console on the default pipe with
+##    apfs-basic.img, hfsplus-basic.img, apfs-encrypted.img; see 05-elevated-service-console-session.txt)
+App reconnected by itself after the service stop/start. 05-app-with-volumes.png:
+  apfs-basic.img  "ORCHARD APFS Mounted at Z:  57.2 MB free of 64 MB"  [Open in Explorer] [Unmount] [Eject]
+  hfsplus-basic.img "ORCHARD Mac OS Extended Mounted at Y:" ...
+  apfs-encrypted.img "ORCHARD APFS Locked (encrypted) 64 MB" [Unlock...]
+Unlock dialog: Password field (IsPassword=True), Show password toggle, Unlock, Cancel.
+  wrong password -> "Wrong password. Try again." (05-app-unlock-wrong-password.png)
+  correct password -> "ORCHARD unlocked and mounted at X:" (05-app-unlocked.png)
+DriveIcons keys (HKLM\...\Explorer\DriveIcons) while mounted: X,Y,Z -> DefaultIcon C:\Program Files\Orchard\orchard-drive.ico, DefaultLabel ORCHARD
+App "Eject hfsplus-basic.img" -> Y removed from DriveIcons; toast text "hfsplus-basic.img can be removed. It's safe to unplug the drive now."
+App "Unmount" (Z) -> Z removed from DriveIcons; card shows [Mount] (05-app-after-eject-unmount.png)
+Simulated crash (console killed with X mounted): DriveIcons X left behind; state.json drive_icons ["X"];
+next service start: "DEBUG removed leftover drive icon letter=X" -> DriveIcons empty.  PASS
+Limitation: drive letters mounted by the ELEVATED console were not visible to the non-elevated Explorer session
+(per-logon-session DOS devices). This is a test-harness artefact; the LocalSystem service mounts globally.
+
+## NOT RUN
+- Tray icon right-click menu (Eject from tray) - notification-area menu not reachable with UI Automation here.
+- Toast notification on mount - not observed/verified.

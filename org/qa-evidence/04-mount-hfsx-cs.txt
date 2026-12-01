@@ -1,0 +1,6 @@
+## W: = hfsx-cs.img (case-sensitive) mounted via installed orchard mount
+Test-Path W:\MiXeD-Case.TXT = True
+Test-Path W:\mixed-case.txt = False
+Get-Content W:\mixed-case.txt -> Cannot find path 'W:\mixed-case.txt' because it does not exist.
+hidden.txt attrs (no --show-hidden): ReadOnly, Hidden
+many count: 600

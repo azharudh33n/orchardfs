@@ -1,0 +1,41 @@
+# 07 Security spot checks (2026-12-01, installed build)
+## Pipe DACL: Get-Acl \\.\pipe\orchard-service
+O:BAG:SYD:P(A;;FA;;;OW)(A;;0x12019b;;;IU)(A;;FA;;;SY)(A;;FA;;;BA)
+
+IdentityReference                                                                FileSystemRights AccessControlType
+-----------------                                                                ---------------- -----------------
+OWNER RIGHTS                                                                          FullControl             Allow
+NT AUTHORITY\INTERACTIVE CreateFiles, WriteExtendedAttributes, WriteAttributes, Read, Synchronize             Allow
+NT AUTHORITY\SYSTEM                                                                   FullControl             Allow
+BUILTIN\Administrators                                                                FullControl             Allow
+
+
+## Data dir ACL C:\ProgramData\Orchard
+
+IdentityReference                 FileSystemRights IsInherited                InheritanceFlags
+-----------------                 ---------------- -----------                ----------------
+NT AUTHORITY\SYSTEM                    FullControl        True ContainerInherit, ObjectInherit
+BUILTIN\Administrators                 FullControl        True ContainerInherit, ObjectInherit
+CREATOR OWNER                            268435456        True ContainerInherit, ObjectInherit
+BUILTIN\Users          ReadAndExecute, Synchronize        True ContainerInherit, ObjectInherit
+BUILTIN\Users                                Write        True                ContainerInherit
+
+
+## settings.json ACL
+
+IdentityReference                 FileSystemRights
+-----------------                 ----------------
+NT AUTHORITY\SYSTEM                    FullControl
+BUILTIN\Administrators                 FullControl
+BUILTIN\Users          ReadAndExecute, Synchronize
+
+
+## Standard (non-elevated) user create-file probe in C:\ProgramData\Orchard: SUCCEEDED (file created as <host>\<user>, then deleted). Modify settings.json: Access denied.
+## Password scan: fixture password and wrong guesses (WRONG-qa-guess-9137, WRONG-app-guess-5521) searched in C:\ProgramData\Orchard\**, scratch service data dirs, console outputs, %LOCALAPPDATA%\Orchard.App\** (204 files incl. WebView2 profile): 0 hits. Log shows 'password: <hidden>'.
+## Network
+OrchardService pid 43476 TCP: 0 UDP: 0
+orchard-app pid 38640 TCP: 0
+orchard-app WebView2 NetworkService child (msedgewebview2.exe --utility-sub-type=network.mojom.NetworkService --webview-exe-name=orchard-app.exe):
+  :::65237 -> :::0 Bound created 12/01/2026 16:35:21
+  <local-ipv6-redacted>:65237 -> 2620:1ec:33:1::11:443 Established created 12/01/2026 16:35:21
+

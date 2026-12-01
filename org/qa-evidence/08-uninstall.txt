@@ -1,0 +1,73 @@
+# 08 Reinstall + uninstall (elevated, OrchardSetup-0.1.0-x64.exe /uninstall /quiet)
+2026-12-01T16:39:06.6007280+05:30 admin=True
+2026-12-01T16:39:06.6268327+05:30 ## orchard list (elevated, read-only)
+2026-12-01T16:39:06.7333860+05:30   No Mac volumes found on 5 disk(s).
+2026-12-01T16:39:06.7400599+05:30   exit=0
+2026-12-01T16:39:06.7461262+05:30 ## Get-Disk
+2026-12-01T16:39:09.0736076+05:30   4 CT500P3SSD8 NVMe 500107862016
+2026-12-01T16:39:09.0800171+05:30   3 XPG SPECTRIX S40G NVMe 512110190592
+2026-12-01T16:39:09.0882917+05:30   1 WDC WD62PURZ-85B3AY0 SATA 6001175126016
+2026-12-01T16:39:09.0949132+05:30   2 WDC WD62PURZ-85B3AY0 SATA 6001175126016
+2026-12-01T16:39:09.1013043+05:30   0 WDC WDS240G2G0A-00JH30 SATA 240065183744
+2026-12-01T16:39:09.1087318+05:30 ## service log tail
+2026-12-01T16:39:09.1258105+05:30   2026-12-01T11:04:13.434143Z  INFO orchardfs_service::worker: stopped
+2026-12-01T16:39:09.1313645+05:30   2026-12-01T11:04:13.434665Z  INFO orchardfs_service::app: Orchard Service stopped
+2026-12-01T16:39:09.1372448+05:30   2026-12-01T11:05:35.434708Z  INFO orchardfs_service::app: Orchard Service starting version="0.1.0" data_dir=C:\ProgramData\Orchard pipe=\\.\pipe\orchard-service
+2026-12-01T16:39:09.1441727+05:30   2026-12-01T11:05:35.435765Z  INFO orchardfs_service::worker: scanning disks system_disks=[4]
+2026-12-01T16:39:09.1500015+05:30   2026-12-01T11:06:35.147255Z  WARN orchardfs_service::ipc_server: pipe connect failed: The pipe is being closed. (os error -2147024664)
+2026-12-01T16:39:09.1573032+05:30 ## Reinstall smoke: OrchardSetup /quiet again (same version)
+2026-12-01T16:39:10.5766289+05:30   exit=0 secs=1.4 service=Running
+2026-12-01T16:39:10.5845258+05:30 ## Before uninstall
+2026-12-01T16:39:10.7286045+05:30   ARP: Orchard 0.1.0 installed 20261201 [{9738890F-F3A8-4DA8-A2A3-CF21313AA360}]
+2026-12-01T16:39:10.8449215+05:30   ARP: Orchard 0.1.0 installed 20261201 [{EF64ABE5-E3B0-4139-A089-4F880882BB01}]
+2026-12-01T16:39:10.9516374+05:30   ARP: WinFsp 2026 2.2.26323 installed 20261130 [{6C5B526B-1884-4388-B46B-5349A211BDD4}]
+2026-12-01T16:39:11.0624286+05:30   DriveIcons=[] PATH has Orchard=True
+2026-12-01T16:39:11.0696283+05:30 ## Uninstall: OrchardSetup /uninstall /quiet
+2026-12-01T16:39:14.4810384+05:30   exit=0 secs=3.4
+2026-12-01T16:39:14.4885749+05:30 ## After uninstall
+2026-12-01T16:39:14.5165104+05:30   service exists=False; sc query: [SC] EnumQueryServicesStatus:OpenService FAILED 1060:  The specified service does not exist as an installed service. 
+2026-12-01T16:39:14.5249704+05:30   Program Files\Orchard exists=False; contents: 
+2026-12-01T16:39:14.5314733+05:30   Start menu shortcut exists=False
+2026-12-01T16:39:14.5516060+05:30   Machine PATH Orchard entries: []
+2026-12-01T16:39:14.5690561+05:30   HKLM\SOFTWARE\Orchard exists=False
+2026-12-01T16:39:14.5772245+05:30   DriveIcons=[]
+2026-12-01T16:39:14.5840130+05:30   pipe exists=False
+2026-12-01T16:39:14.5963611+05:30   ProgramData\Orchard exists=True: C:\ProgramData\Orchard\logs, C:\ProgramData\Orchard\settings.json, C:\ProgramData\Orchard\logs\service.log
+2026-12-01T16:39:14.8226846+05:30   Package Cache entries: 
+2026-12-01T16:39:15.0991577+05:30   ARP: WinFsp 2026 2.2.26323 installed 20261130 [{6C5B526B-1884-4388-B46B-5349A211BDD4}]
+2026-12-01T16:39:15.1909158+05:30   WinFsp InstallDir=C:\Program Files (x86)\WinFsp\ launcher svc=Running
+2026-12-01T16:39:15.2026418+05:30   pending reboot (PendingFileRenameOperations mentions Orchard)=False
+2026-12-01T16:39:15.2144178+05:30 done
+
+# Bundle uninstall log (key lines)
+[CC4C:D67C][2026-12-01T16:39:11]i101: Detected package: WinFsp, state: Present, cached: No, install registration state: (permanent), cache registration state: (permanent)
+[CC4C:D67C][2026-12-01T16:39:11]i101: Detected package: Orchard, state: Present, cached: Yes, install registration state: Present, cache registration state: Present
+[CC4C:D67C][2026-12-01T16:39:11]i201: Planned package: Orchard, state: Present, default requested: Absent, ba requested: Absent, execute: Uninstall, rollback: Install, default cache strategy: Keep, ba requested strategy: Keep, cache: NonVital, uncache: Yes, dependency: Unregister, expected install registration state: Absent, expected cache registration state: Absent
+[CC4C:D67C][2026-12-01T16:39:11]i201: Planned package: WinFsp, state: Present, default requested: Absent, ba requested: Absent, execute: None, rollback: None, default cache strategy: Keep, ba requested strategy: Keep, cache: No, uncache: No, dependency: None, expected install registration state: (permanent), expected cache registration state: (permanent)
+[CC4C:D67C][2026-12-01T16:39:14]i399: Apply complete, result: 0x0, restart: None, ba requested restart:  No
+[CC4C:D67C][2026-12-01T16:39:14]i500: Shutting down, exit code: 0x0
+[CC4C:D67C][2026-12-01T16:39:14]i007: Exit code: 0x0, restarting: No
+
+# Bundle reinstall log (key lines)
+[B22C:CE40][2026-12-01T16:39:09]i101: Detected package: WinFsp, state: Present, cached: No, install registration state: (permanent), cache registration state: (permanent)
+[B22C:CE40][2026-12-01T16:39:09]i101: Detected package: Orchard, state: Present, cached: Yes, install registration state: Present, cache registration state: Present
+[B22C:CE40][2026-12-01T16:39:09]i201: Planned package: WinFsp, state: Present, default requested: Absent, ba requested: Absent, execute: None, rollback: None, default cache strategy: Keep, ba requested strategy: Keep, cache: No, uncache: No, dependency: None, expected install registration state: (permanent), expected cache registration state: (permanent)
+[B22C:CE40][2026-12-01T16:39:09]i201: Planned package: Orchard, state: Present, default requested: Present, ba requested: Present, execute: None, rollback: None, default cache strategy: Keep, ba requested strategy: Keep, cache: Vital, uncache: No, dependency: Register, expected install registration state: Present, expected cache registration state: Present
+[B22C:CE40][2026-12-01T16:39:10]i399: Apply complete, result: 0x0, restart: None, ba requested restart:  No
+[B22C:CE40][2026-12-01T16:39:10]i500: Shutting down, exit code: 0x0
+[B22C:CE40][2026-12-01T16:39:10]i007: Exit code: 0x0, restarting: No
+
+# MSI uninstall log: service/file removal lines
+MSI (s) (A8:2C) [16:39:12:593]: Doing action: StopServices
+Action start 16:39:12: StopServices.
+MSI (s) (A8:2C) [16:39:12:596]: Doing action: DeleteServices
+Action ended 16:39:12: StopServices. Return value 1.
+Action start 16:39:12: DeleteServices.
+Action ended 16:39:12: DeleteServices. Return value 1.
+MSI (s) (A8:2C) [16:39:12:608]: Doing action: RemoveFiles
+Action start 16:39:12: RemoveFiles.
+Action ended 16:39:12: RemoveFiles. Return value 0.
+MSI (s) (A8:2C) [16:39:12:678]: Executing op: ActionStart(Name=StopServices,Description=Stopping services Service: [1],)
+MSI (s) (A8:2C) [16:39:13:687]: Executing op: ActionStart(Name=DeleteServices,Description=Deleting services Service: [1],)
+MSI (s) (A8:2C) [16:39:13:769]: Executing op: ActionStart(Name=RemoveFiles,Description=Removing files File: [1], Directory: [9],)
+MSI (s) (A8:2C) [16:39:14:397]: Product: Orchard -- Removal completed successfully.

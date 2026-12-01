@@ -1,0 +1,54 @@
+## nonexistent image :: orchard info C:\does\not\exist.img
+   orchard: cannot open C:\does\not\exist.img: The system cannot find the path specified. (os error 3)
+   -> exit=1 (37 ms)
+## nonexistent path in volume (ls) :: orchard ls apfs-basic.img /nope
+   orchard: /nope: not found
+   -> exit=1 (15 ms)
+## nonexistent path in volume (cat) :: orchard cat hfsplus-basic.img /nope.txt
+   orchard: /nope.txt: not found
+   -> exit=1 (14 ms)
+## cat a directory :: orchard cat apfs-basic.img /data
+   orchard: /data: is a directory
+   -> exit=1 (14 ms)
+## ls a file :: orchard ls apfs-basic.img /hello.txt
+   hello.txt
+   -> exit=0 (14 ms)
+## cp dir without -r :: orchard cp apfs-basic.img /data C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\cpnor
+   orchard: /data: is a directory (use -r)
+   -> exit=1 (13 ms)
+## text file as image :: orchard info C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\notmac.img
+   orchard: cannot read C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\notmac.img: unexpected end of file
+   -> exit=1 (19 ms)
+## all-zero 4 MiB image :: orchard info C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\zero.img
+   orchard: no Mac volumes found on C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\zero.img
+   -> exit=1 (20 ms)
+## empty image :: orchard info C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\empty.img
+   orchard: cannot read C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\empty.img: unexpected end of file
+   -> exit=1 (13 ms)
+## bad --volume :: orchard ls apfs-basic.img / --volume 7
+   orchard: no volume 7 on apfs-basic.img (it has 1)
+   -> exit=1 (13 ms)
+## disk:0 without admin :: orchard info disk:0
+   orchard: disk:0: access denied; reading physical disks needs Administrator rights; run this from an elevated terminal
+   -> exit=1 (12 ms)
+## list without admin :: orchard list
+   disk:0  WDC WDS240G2G0A-00JH30  240.1 GB  SATA  (not readable without Administrator rights)
+   disk:1  WDC WD62PURZ-85B3AY0  6.0 TB  SATA  (not readable without Administrator rights)
+   disk:2  WDC WD62PURZ-85B3AY0  6.0 TB  SATA  (not readable without Administrator rights)
+   disk:3  XPG SPECTRIX S40G  512.1 GB  NVMe  (not readable without Administrator rights)
+   disk:4  CT500P3SSD8  500.1 GB  NVMe  (not readable without Administrator rights)
+   -> exit=1 (12 ms)
+## mount on occupied letter C :: orchard mount apfs-basic.img --letter C
+   orchard: drive C: is already in use
+   -> exit=1 (20 ms)
+## mount invalid letter :: orchard mount apfs-basic.img --letter 1
+   orchard: '1' is not a drive letter (use A-Z)
+   -> exit=1 (20 ms)
+## large cat to NUL
+   cat /sparse.bin > NUL -> exit=0 (46 ms)
+   cat /compressed/compressed-large.txt > NUL -> exit=0 (40 ms)
+   cat /data/big-1m.bin > NUL -> exit=0 (32 ms)
+   cat /fragmented.bin > NUL -> exit=0 (32 ms)
+## sparse.bin via cat > file, sha256
+   fragmented.bin (hfsplus) 3227a15dbbf17215f8d673d65e1569be4fc527ae44ad81cc268e043486308318
+   sparse.bin (apfs) 82c9a667a2fdb3cbdbe845ce1234fdf09fff9e8fed500ad88c68d4dae0794d8c size 8388611

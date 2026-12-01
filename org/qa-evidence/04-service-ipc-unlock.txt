@@ -1,0 +1,46 @@
+# 04b Service behaviour via IPC, service dev mode (no Mac hardware present)
+# orchard-service.exe (installed copy) console --image apfs-encrypted.img --image apfs-basic.img --image hfsx-cs.img
+#   --no-disks --pipe \\.\pipe\orchard-qa --data-dir <scratch>\svc -v     (non-elevated)
+# Note: `--pipe orchard-qa` (bare name) fails: "cannot create pipe orchard-qa ... (os error 123)"; full \\.\pipe\ path required. (nit N-03)
+
+## Startup (auto-mount of images present at start)
+INFO Mac disk found disk=img0 model=apfs-encrypted.img volumes=1
+INFO Mac disk found disk=img1 model=apfs-basic.img volumes=1
+WARN cannot set the drive icon: Access is denied. (os error 5) letter=Z      <- expected, non-elevated console cannot write HKLM
+INFO mounted volume=img1/p1/v0 letter=Z name=ORCHARD
+INFO Mac disk found disk=img2 model=hfsx-cs.img volumes=1
+INFO mounted volume=img2/p1 letter=Y name=ORCHARD
+
+## list_disks
+img0 apfs-encrypted.img  volume img0/p1/v0 apfs encrypted=true  state=locked
+img1 apfs-basic.img      volume img1/p1/v0 apfs encrypted=false state=mounted Z
+img2 hfsx-cs.img         volume img2/p1    hfsx encrypted=false state=mounted Y
+
+## Unlock (password from tests/fixtures/SOURCE.md; client masks it in this transcript)
+>> {"type":"unlock","volume_id":"img0/p1/v0","password":"***","letter":"U"}   (wrong password)
+<< {"type":"wrong_password"}
+>> {"type":"unlock","volume_id":"img0/p1/v0","password":"***","letter":"U"}   (correct password)
+<< {"type":"ok"}
+U:\folder ; U:\secret.txt 11 ; U:\folder\inner.txt 7
+492cb4e5121e0c160628ff636e10c0614240e540e90fcf52be576a76b433e4b4 U:\secret.txt        == manifest
+7b2441693c861bf6969869d8b6f45f098bc8ef07b78ca043a1cb663159aabb10 U:\folder\inner.txt  == manifest
+Set-Content U:\x.txt -> "The media is write protected."
+Service log: request=Unlock { volume_id: "img0/p1/v0", letter: Some('U'), password: <hidden> }
+             INFO unlock failed: wrong password ; INFO unlocked volume=img0/p1/v0
+
+## Unmount / settings / eject / remount
+>> unmount img0/p1/v0                      << ok
+>> set_settings {auto_mount:false, notify_on_mount:false, show_hidden_files:true}  << ok ; get_settings echoes new values; settings.json written
+>> eject img2                              << ok   (Y: unmounted, "disk released", img2 removed from list)
+>> mount img1/p1/v0 letter Z (already mounted) << {"type":"error","message":"ORCHARD is already mounted at Z:"}
+>> mount img0/p1/v0 letter U  (NO password) << {"type":"ok"}    <- encrypted volume re-mounted without password after unmount (finding F-04)
+list_disks after a further unmount: img0/p1/v0 state = "unmounted" (not "locked")
+
+## show_hidden_files
+Z: mounted before setting change: hidden.txt = ReadOnly, Hidden
+after unmount + mount (letter null): remounted at Z (letter remembered in state.json), hidden.txt = ReadOnly  -> setting applies at next mount
+
+## state.json (scratch data dir)
+{"drive_icons": [], "letters": {"3f721221e5fb4193860dad5b61b6ecf3": "Z", "e6d68f0221b540ebb4b2fe151073eac8": "U"}}
+
+## Password leakage scan: settings.json, state.json, service.log, console output -> real password: False, wrong guess: False

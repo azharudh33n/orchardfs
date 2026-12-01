@@ -1,0 +1,52 @@
+# Elevated session: OrchardService stopped, orchard-service console on default pipe with fixture images (data dir in scratch), app driven via UI Automation
+2026-12-01T16:34:13.4018827+05:30 start; admin=True
+2026-12-01T16:34:13.4139330+05:30 DriveIcons before: []
+2026-12-01T16:34:13.4468469+05:30 Stop-Service took 0 s; status=Stopped
+2026-12-01T16:34:13.4545654+05:30 DriveIcons after service stop: []
+2026-12-01T16:34:13.4755957+05:30 console1 pid=38908
+2026-12-01T16:34:17.4947420+05:30 DriveIcons while console1 mounted: [Y,Z]
+2026-12-01T16:34:17.5097260+05:30   Y: C:\Program Files\Orchard\orchard-drive.ico label=ORCHARD
+2026-12-01T16:34:17.5175128+05:30   Z: C:\Program Files\Orchard\orchard-drive.ico label=ORCHARD
+2026-12-01T16:34:17.7035391+05:30 elevated view of drives: C,E,F,G,H,Temp,Y,Z
+2026-12-01T16:35:28.3636023+05:30 stop flag seen=True
+2026-12-01T16:35:28.3670808+05:30 DriveIcons before kill: [X]
+2026-12-01T16:35:30.3817121+05:30 DriveIcons after console1 killed (simulated crash): [X]
+2026-12-01T16:35:30.3903993+05:30 state.json after kill: {
+  "drive_icons": [
+    "X"
+  ],
+  "letters": {
+    "3f721221e5fb4193860dad5b61b6ecf3": "Z",
+    "e6d68f0221b540ebb4b2fe151073eac8": "X"
+  }
+}
+2026-12-01T16:35:34.4109711+05:30 DriveIcons after console2 start (stale cleanup?): []
+2026-12-01T16:35:35.4365516+05:30 OrchardService restarted: Running
+2026-12-01T16:35:35.4437743+05:30 DriveIcons final: []
+2026-12-01T16:35:35.4493625+05:30 done
+
+# console1 service log (scratch data dir)
+2026-12-01T11:04:13.517346Z  INFO orchardfs_service::app: Orchard Service starting version="0.1.0" data_dir=C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\svc2 pipe=\\.\pipe\orchard-service
+2026-12-01T11:04:13.521706Z  INFO orchardfs_service::core: Mac disk found disk=img0 model=apfs-basic.img volumes=1
+2026-12-01T11:04:13.534672Z  INFO orchardfs_service::core: mounted volume=img0/p1/v0 letter=Z name=ORCHARD
+2026-12-01T11:04:13.537046Z  INFO orchardfs_service::core: Mac disk found disk=img1 model=hfsplus-basic.img volumes=1
+2026-12-01T11:04:13.542932Z  INFO orchardfs_service::core: mounted volume=img1/p1 letter=Y name=ORCHARD
+2026-12-01T11:04:13.545664Z  INFO orchardfs_service::core: Mac disk found disk=img2 model=apfs-encrypted.img volumes=1
+2026-12-01T11:04:13.951371Z DEBUG orchardfs_service::worker: request request=ListDisks
+2026-12-01T11:04:13.952095Z DEBUG orchardfs_service::worker: request request=GetSettings
+2026-12-01T11:04:55.751632Z DEBUG orchardfs_service::worker: request request=Unlock { volume_id: "img2/p1/v0", letter: None, password: <hidden> }
+2026-12-01T11:04:55.806679Z  INFO orchardfs_service::core: unlock failed: wrong password volume=img2/p1/v0
+2026-12-01T11:05:04.740018Z DEBUG orchardfs_service::worker: request request=Unlock { volume_id: "img2/p1/v0", letter: None, password: <hidden> }
+2026-12-01T11:05:04.792918Z  INFO orchardfs_service::core: unlocked volume=img2/p1/v0
+2026-12-01T11:05:04.799402Z  INFO orchardfs_service::core: mounted volume=img2/p1/v0 letter=X name=ORCHARD
+2026-12-01T11:05:04.800598Z DEBUG orchardfs_service::worker: request request=ListDisks
+2026-12-01T11:05:16.107719Z DEBUG orchardfs_service::worker: request request=Eject { disk_id: "img1" }
+2026-12-01T11:05:16.127578Z  INFO orchardfs_service::core: unmounted volume=img1/p1 letter=Y
+2026-12-01T11:05:16.127865Z  INFO orchardfs_service::core: disk released disk=img1
+2026-12-01T11:05:16.128110Z  INFO orchardfs_service::worker: eject requested disk=img1
+2026-12-01T11:05:16.129107Z DEBUG orchardfs_service::worker: request request=ListDisks
+2026-12-01T11:05:18.234124Z DEBUG orchardfs_service::worker: request request=Unmount { volume_id: "img0/p1/v0" }
+2026-12-01T11:05:18.246950Z  INFO orchardfs_service::core: unmounted volume=img0/p1/v0 letter=Z
+2026-12-01T11:05:18.247927Z DEBUG orchardfs_service::worker: request request=ListDisks
+2026-12-01T11:05:30.441564Z  INFO orchardfs_service::app: Orchard Service starting version="0.1.0" data_dir=C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\svc2 pipe=\\.\pipe\orchard-qa2
+2026-12-01T11:05:30.446875Z DEBUG orchardfs_service::core: removed leftover drive icon letter=X

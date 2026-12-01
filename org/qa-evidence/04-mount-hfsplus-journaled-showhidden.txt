@@ -1,0 +1,66 @@
+## [IO.DriveInfo] Y
+
+Name               : Y:\
+DriveType          : Fixed
+DriveFormat        : NTFS
+VolumeLabel        : ORCHARD
+TotalSize          : 67067904
+AvailableFreeSpace : 59183104
+IsReady            : True
+
+
+## Get-PSDrive
+
+Name    Used     Free
+----    ----     ----
+Y    7884800 59183104
+
+
+## Get-ChildItem root (default, -Force)
+default: compressed | data | deep | filler | many | Ünïcödé dir | abs-link | café.txt | dangling-link | dir-link | emoji-😀.txt | empty.txt | fragmented.bin | hard-a.txt | hard-b.txt | hello.txt | hidden.txt | link-to-hello | MiXeD-Case.TXT | name with spaces & (parens).txt | rsrc.txt | 日本語.txt
+force:   compressed[Directory] | data[Directory] | deep[Directory] | filler[Directory] | many[Directory] | Ünïcödé dir[Directory] | abs-link[ReadOnly] | café.txt[ReadOnly] | dangling-link[ReadOnly] | dir-link[ReadOnly] | emoji-😀.txt[ReadOnly] | empty.txt[ReadOnly] | fragmented.bin[ReadOnly] | hard-a.txt[ReadOnly] | hard-b.txt[ReadOnly] | hello.txt[ReadOnly] | hidden.txt[ReadOnly] | link-to-hello[ReadOnly] | MiXeD-Case.TXT[ReadOnly] | name with spaces & (parens).txt[ReadOnly] | rsrc.txt[ReadOnly] | 日本語.txt[ReadOnly]
+## many/ count: 600
+## Unicode names
+café.txt exists=True content=café.txt\n
+日本語.txt exists=True content=日本語.txt\n
+emoji-😀.txt exists=True content=emoji-😀.txt\n
+Ünïcödé dir\inner.txt exists=True content=inner\n
+name with spaces & (parens).txt exists=True content=name with spaces & (parens).txt\n
+## case-insensitive open: True
+## symlinks
+link-to-hello attrs=ReadOnly len=9 linktype= content=hello.txt
+dir-link attrs=ReadOnly len=4 linktype= content=deep
+abs-link attrs=ReadOnly len=28 linktype= content=/tmp/orchard-absolute-target
+dangling-link attrs=ReadOnly len=14 linktype= content=does-not-exist
+## hidden.txt attributes: ReadOnly
+## Alternate data streams (xattrs/resource fork)
+hello.txt streams: 
+rsrc.txt streams: 
+empty.txt streams: 
+## Get-FileHash data\big-1m.bin: 0B35CB9CEC132392E71F4BA162805736CDE8ECFF6125E9B72846D797574881CA
+## hard link counts (fsutil hardlink list):
+Error 50: The request is not supported.
+## timestamps hello.txt: C=2026-11-30T18:42:48.0000000Z M=2026-11-30T18:42:48.0000000Z A=2026-11-30T18:42:48.0000000Z
+## open file with .NET FileStream for read, then try ReadWrite
+read open OK len=16
+RW open refused: Exception calling "Open" with "3" argument(s): "The media is write protected. : 'Y:\hello.txt'."
+## write attempts (all must fail)
+New-Item file : refused -> The media is write protected. : 'Y:\qa-new.txt'.
+New-Item dir : refused -> The media is write protected. : 'Y:\qa-newdir'.
+Set-Content : refused -> The media is write protected. : 'Y:\hello.txt'.
+Add-Content : refused -> The media is write protected. : 'Y:\hello.txt'.
+Remove-Item : refused -> You do not have sufficient access rights to perform this operation or the item is hidden, system, or read only.
+Remove-Item dir : refused -> You do not have sufficient access rights to perform this operation or the item is hidden, system, or read only.
+Rename-Item : refused -> The media is write protected.
+Move-Item : refused -> The media is write protected.
+Copy-Item into vol : refused -> The media is write protected. : 'Y:\mounttest.ps1'.
+Set attribute : refused -> Exception setting "Attributes": "The media is write protected. : 'Y:\hello.txt'."
+Set LastWriteTime : refused -> Exception setting "LastWriteTime": "The media is write protected. : 'Y:\hello.txt'."
+Write ADS : refused -> Could not open the alternate data stream 'qa' of the file 'Y:\hello.txt'.
+The media is write protected.
+cmd echo > : refused -> cmd:  (exit 1)
+## after write attempts, root listing unchanged? 22
+## Copy-Item -Recurse whole volume to scratch + independent compare
+copy took 1.78 s
+manifest=hfsplus-journaled entries=676 ok=676 fail=0 extra_on_disk=0
+compare exit=0

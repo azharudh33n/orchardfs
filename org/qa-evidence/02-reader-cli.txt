@@ -1,0 +1,135 @@
+# Reader correctness evidence. CLI: E:\Developments\MAC OS Disk SSD\target\release\orchard.exe ; orchard 0.1.0 ; exe sha256 D4ED7440C9FD5A4851D002F700F478D449E8E47A36B05578A1B35F631758E566
+# Fixture gz SHA-256:
+D0C4F0418EF5CA5C3D9071D1241FAB70DFAC88747311C79E8771F4D6A89887EE  apfs-basic.img.gz
+0980C099A9F6961A680DF5032CEC3EC82D66A179F1FBF9FC44485C86C53C7E02  apfs-cs.img.gz
+0B8B005739681274E86294D2F9621D05FFAE94E003951702575A4FB5F706F24D  apfs-encrypted.img.gz
+023621A7B7E7914AFC3BF23E7B360DAA8A0B76E4329F0B80C1FD695723859B9D  hfsplus-basic.img.gz
+AC3D13E891E3DE05D99C3ADB4B7F0997FE7858C5FD6D2198B1BF86F99A6519B4  hfsplus-journaled.img.gz
+8C3BC4B954B12376A48A8E72551CFEC116F3A2264FE748E7BC4655F85C3E2E93  hfsx-cs.img.gz
+
+## orchard info apfs-basic.img
+apfs-basic.img
+  [0] p1/v0    apfs    ORCHARD                  size    67.1 MB  free    60.0 MB  ok
+  [0] block size 4096, case-insensitive, uuid 3f721221e5fb4193860dad5b61b6ecf3
+exit=0
+
+## orchard info apfs-cs.img
+apfs-cs.img
+  [0] p1/v0    apfs    ORCHARD                  size    67.1 MB  free    60.0 MB  ok
+  [0] block size 4096, case-sensitive, uuid 53a8f20137994f578a9f52f79c82825e
+exit=0
+
+## orchard info apfs-encrypted.img
+apfs-encrypted.img
+  [0] p1/v0    apfs    ORCHARD                  size    67.1 MB  free    66.0 MB  encrypted  unavailable: encrypted volume: password required
+exit=0
+
+## orchard info hfsplus-basic.img
+hfsplus-basic.img
+  [0] p1       hfsplus ORCHARD                  size    67.1 MB  free    59.7 MB  ok
+  [0] block size 4096, case-insensitive, uuid -
+exit=0
+
+## orchard info hfsplus-journaled.img
+hfsplus-journaled.img
+  [0] p1       hfsplus ORCHARD                  size    67.1 MB  free    59.2 MB  ok
+  [0] block size 4096, case-insensitive, uuid -
+exit=0
+
+## orchard info hfsx-cs.img
+hfsx-cs.img
+  [0] p1       hfsx    ORCHARD                  size    67.1 MB  free    59.2 MB  ok
+  [0] block size 4096, case-sensitive, uuid -
+exit=0
+
+## orchard cp apfs-basic.img / <scratch>\out\apfs-basic -r  ;  python -I compare.py apfs-basic.manifest.json <out>
+copied 663 file(s) to C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\apfs-basic  (exit=0, 0.32 s)
+manifest=apfs-basic entries=677 ok=677 fail=0 extra_on_disk=0
+compare exit=0
+
+## orchard cp apfs-cs.img / <scratch>\out\apfs-cs -r  ;  python -I compare.py apfs-cs.manifest.json <out>
+copied 663 file(s) to C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\apfs-cs  (exit=0, 0.41 s)
+manifest=apfs-cs entries=677 ok=677 fail=0 extra_on_disk=0
+compare exit=0
+
+## orchard cp hfsplus-basic.img / <scratch>\out\hfsplus-basic -r  ;  python -I compare.py hfsplus-basic.manifest.json <out>
+copied 662 file(s) to C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\hfsplus-basic  (exit=0, 0.36 s)
+manifest=hfsplus-basic entries=676 ok=676 fail=0 extra_on_disk=0
+compare exit=0
+
+## orchard cp hfsplus-journaled.img / <scratch>\out\hfsplus-journaled -r  ;  python -I compare.py hfsplus-journaled.manifest.json <out>
+copied 662 file(s) to C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\hfsplus-journaled  (exit=0, 0.46 s)
+manifest=hfsplus-journaled entries=676 ok=676 fail=0 extra_on_disk=0
+compare exit=0
+
+## orchard cp hfsx-cs.img / <scratch>\out\hfsx-cs -r  ;  python -I compare.py hfsx-cs.manifest.json <out>
+copied 662 file(s) to C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\hfsx-cs  (exit=0, 0.28 s)
+manifest=hfsx-cs entries=676 ok=676 fail=0 extra_on_disk=0
+compare exit=0
+
+## orchard ls apfs-basic.img / -l
+l755           28 2026-11-30 18:42 abs-link -> /tmp/orchard-absolute-target
+-644           10 2026-11-30 18:42 café.txt
+d755            0 2026-11-30 18:42 compressed
+l755           14 2026-11-30 18:42 dangling-link -> does-not-exist
+d755            0 2026-11-30 18:42 data
+d755            0 2026-11-30 18:42 deep
+l755            4 2026-11-30 18:42 dir-link -> deep
+-644           15 2026-11-30 18:42 emoji-😀.txt
+-644            0 2026-11-30 18:42 empty.txt
+d755            0 2026-11-30 18:42 filler
+-644       655360 2026-11-30 18:42 fragmented.bin
+-644           20 2026-11-30 18:42 hard-a.txt
+-644           20 2026-11-30 18:42 hard-b.txt
+-644           16 2026-11-30 18:42 hello.txt
+-644           12 2026-11-30 18:42 hidden.txt
+l755            9 2026-11-30 18:42 link-to-hello -> hello.txt
+d755            0 2026-11-30 18:42 many
+-644           15 2026-11-30 18:42 MiXeD-Case.TXT
+-644           32 2026-11-30 18:42 name with spaces & (parens).txt
+-644           10 2026-11-30 18:42 rsrc.txt
+-644      8388611 2026-11-30 18:42 sparse.bin
+d755            0 2026-11-30 18:42 Ünïcödé dir
+-644           14 2026-11-30 18:42 日本語.txt
+
+## orchard ls hfsplus-basic.img /many | count
+600
+
+## orchard tree hfsx-cs.img / | line count
+679
+
+## orchard tree apfs-cs.img /deep
+/deep
+`-- a
+    `-- b
+        `-- c
+            `-- d
+                `-- e
+                    `-- f
+                        `-- g
+                            `-- h
+                                `-- leaf.txt
+
+8 directories, 1 files
+
+## orchard cat apfs-basic.img /hello.txt
+Hello, Orchard!
+
+## orchard cat hfsplus-basic.img /link-to-hello  (symlink shown as text)
+hello.txt
+
+
+## case-insensitive lookup
+apfs-basic cat /mixed-case.txt -> exit=0 : MiXeD-Case.TXT
+apfs-cs cat /mixed-case.txt -> exit=1 : orchard: /mixed-case.txt: not found
+hfsplus-basic cat /mixed-case.txt -> exit=0 : MiXeD-Case.TXT
+hfsx-cs cat /mixed-case.txt -> exit=1 : orchard: /mixed-case.txt: not found
+
+## NFC lookup on HFS+ (stored NFD)
+exit=0 : café.txt
+
+## compressed file (decmpfs) via cat > file
+apfs-basic : 1f2e6f321f2070c25485ffa3dff337f5e21302ee3a3dd293588391ac4398d80b size 2627759
+hfsplus-basic : 1f2e6f321f2070c25485ffa3dff337f5e21302ee3a3dd293588391ac4398d80b size 2627759
+hfsx-cs : 1f2e6f321f2070c25485ffa3dff337f5e21302ee3a3dd293588391ac4398d80b size 2627759
+manifest: 1f2e6f321f2070c25485ffa3dff337f5e21302ee3a3dd293588391ac4398d80b size 2627759 compressed=True

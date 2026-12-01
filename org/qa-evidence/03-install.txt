@@ -1,0 +1,75 @@
+# 03 Install verification (2026-12-01 16:25 IST, this PC, WinFsp 2.2.26323 pre-installed 2026-11-30)
+
+## Deliverable hashes (Get-FileHash -Algorithm SHA256 dist\*)
+ACB9C30731F7834FA87B0FEC4A02EEA98D42820E383B430B7049D49CA6D4F794  OrchardSetup-0.1.0-x64.exe   (6,218,021 bytes)
+30A76EB808E667ADBEC98B08BFFC3B36AEEF33C12CC821CE0F7D81FC7B68C6C7  Orchard-0.1.0-x64.msi        (4,206,592 bytes)
+dist\SHA256SUMS.txt lists ONLY the -stub files (7c52e2f8... Orchard-0.1.0-x64-stub.msi, 5d12369e... OrchardSetup-0.1.0-x64-stub.exe).
+It has no line for the real setup exe / MSI.  -> finding F-06
+
+## Pre-install state
+OrchardService: absent; C:\Program Files\Orchard: absent; HKLM\SOFTWARE\Orchard: absent; DriveIcons: empty
+ARP: "WinFsp 2026 2.2.26323 InstallDate 20261130 {6C5B526B-1884-4388-B46B-5349A211BDD4}"
+
+## Install
+PS> Start-Process dist\OrchardSetup-0.1.0-x64.exe -ArgumentList /quiet,/norestart,/log,<scratch>\setup-install.log -Verb RunAs -Wait -PassThru
+exit=0 secs=8
+Bundle log:
+  i000: Setting version variable 'WinFspInstalledVersion' to value '2.2.26323'
+  i101: Detected package: WinFsp, state: Present ... (permanent)
+  i052: Condition 'NOT WinFspInstalledVersion OR WinFspInstalledVersion < v2.2' evaluates to false.
+  i201: Planned package: WinFsp, state: Present, ... execute: None
+  i201: Planned package: Orchard, state: Absent, ... execute: Install
+  i399: Apply complete, result: 0x0, restart: None
+MSI log: Property(S): ALLUSERS = 1 ; ADD_TO_PATH = 1 ; InstallServices / StartServices Return value 1
+
+## Service (Get-CimInstance Win32_Service -Filter "Name='OrchardService'")
+Name        : OrchardService
+DisplayName : Orchard Service
+State       : Running
+StartMode   : Auto
+StartName   : LocalSystem
+PathName    : "C:\Program Files\Orchard\orchard-service.exe"
+sc.exe qfailure OrchardService:
+  RESET_PERIOD 86400 ; FAILURE_ACTIONS RESTART 10000 ms, RESTART 10000 ms
+
+## Files in C:\Program Files\Orchard
+LICENSE-APACHE.txt 11358 | LICENSE-GPL.txt 35150 | LICENSE-MIT.txt 1078 | orchard-app.exe 11463168 | orchard-drive.ico 313398
+orchard-service.exe 2135040 | orchard.exe 1537024 | orchard.ico 313398 | THIRD-PARTY-NOTICES.txt 2996
+Installed exe SHA-256 == target\release exe SHA-256 (built from HEAD 6c0f0e7):
+  A66137C6...2DA98D orchard-app.exe ; 728B035E...BD1C09 orchard-service.exe ; D4ED7440...58E566 orchard.exe
+
+## Start menu shortcut
+C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Orchard.lnk -> C:\Program Files\Orchard\orchard-app.exe (WorkingDirectory C:\Program Files\Orchard\)
+
+## PATH (fresh environment built from registry, i.e. what a new terminal gets)
+Machine PATH contains: C:\Program Files\Orchard\
+PS> (Get-Command orchard).Source  -> C:\Program Files\Orchard\orchard.exe
+PS> orchard --version             -> orchard 0.1.0
+cmd> where orchard                -> C:\Program Files\Orchard\orchard.exe
+
+## Registry HKLM\SOFTWARE\Orchard
+InstallDir  : C:\Program Files\Orchard\
+Version     : 0.1.0
+AddedToPath : 1
+
+## Add/Remove Programs
+Orchard 0.1.0, Publisher "Orchard contributors", DisplayIcon <Package Cache>\OrchardSetup-0.1.0-x64.exe,0, QuietUninstallString "... /uninstall /quiet"   (bundle, visible)
+Orchard 0.1.0 SystemComponent=1 (MSI, hidden)                                                                                            (as documented)
+WinFsp 2026 2.2.26323 InstallDate 20261130  -> unchanged, WinFsp NOT reinstalled
+
+## Service first log lines (C:\ProgramData\Orchard\logs\service.log)
+INFO orchardfs_service::app: Orchard Service starting version="0.1.0" data_dir=C:\ProgramData\Orchard pipe=\\.\pipe\orchard-service
+INFO orchardfs_service::worker: scanning disks system_disks=[4]
+
+## Pipe probe against installed service (scratchpad\qa\pipe.ps1, non-elevated, INTERACTIVE user)
+>> {"type":"hello","protocol":1}                 << {"type":"hello","protocol":1,"service_version":"0.1.0"}
+>> {"type":"list_disks"}                         << {"type":"disks","disks":[]}
+>> {"type":"get_settings"}                       << {"type":"settings","settings":{"auto_mount":true,"notify_on_mount":true,"show_hidden_files":false}}
+>> not json                                      << {"type":"error","message":"bad request: expected ident at line 1 column 2"}
+>> {"type":"hello","protocol":99}                << {"type":"hello","protocol":1,"service_version":"0.1.0"}   (log: WARN client speaks another protocol version)
+>> {"type":"mount","volume_id":"nope","letter":"Q"} << {"type":"error","message":"no volume nope"}
+>> {"type":"eject","disk_id":"disk0"}            << {"type":"error","message":"no disk disk0"}   (non-Mac disk 0 cannot be ejected)
+
+## Autostart (installer\README.md says the app registers HKCU Run on first start)
+After first launch of orchard-app.exe: HKCU\...\Run has NO "Orchard" value; Settings shows "Start Orchard at sign-in" = Off.
+Turning the toggle on created Run\Orchard = "C:\Program Files\Orchard\orchard-app.exe --hidden"; turning it off removed it.  -> finding F-09 (doc mismatch)

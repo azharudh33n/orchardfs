@@ -1,0 +1,83 @@
+# cargo test --workspace (run 2026-12-01, HEAD 6c0f0e7, rustc rustc 1.100.0 (0ef1bc386 2026-11-09))
+# TOTAL passed=138 failed=0 ignored=4
+warning: linker stdout: LINK : warning LNK4199: /DELAYLOAD:winfsp-x64.dll ignored; no imports found from winfsp-x64.dll
+     Running unittests src\lib.rs (target\debug\build\orchardfs-apfs/f3d5c81336a47cc1\out\orchardfs_apfs-f3d5c81336a47cc1.exe)
+running 36 tests
+test testimg::e2e::dump_synthetic_fixture ... ignored
+test result: ok. 35 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.85s
+     Running tests\fixtures.rs (target\debug\build\orchardfs-apfs/cd6dabd2a73907b4\out\fixtures-cd6dabd2a73907b4.exe)
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.43s
+     Running unittests src\main.rs (target\debug\build\orchardfs-app/32854b92d3ad5c84\out\orchard_app-32854b92d3ad5c84.exe)
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src\main.rs (target\debug\build\orchardfs-cli/725eadb6e5393fc7\out\orchard-725eadb6e5393fc7.exe)
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests\fixtures.rs (target\debug\build\orchardfs-cli/eff60170bf532542\out\fixtures-eff60170bf532542.exe)
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.58s
+     Running unittests src\lib.rs (target\debug\build\orchardfs-decmpfs/1eb4909153a62a3e\out\orchardfs_decmpfs-1eb4909153a62a3e.exe)
+running 11 tests
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+     Running unittests src\lib.rs (target\debug\build\orchardfs-engine/e726dcd4f56a69fc\out\orchardfs_engine-e726dcd4f56a69fc.exe)
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests\fixtures.rs (target\debug\build\orchardfs-engine/d654ff429ee84ab9\out\fixtures-d654ff429ee84ab9.exe)
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.42s
+     Running unittests src\lib.rs (target\debug\build\orchardfs-hfsplus/426b7922cd6f4ed8\out\orchardfs_hfsplus-426b7922cd6f4ed8.exe)
+running 31 tests
+test tests::write_synthetic_fixture ... ignored
+test result: ok. 30 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 5.35s
+     Running tests\fixtures.rs (target\debug\build\orchardfs-hfsplus/ad2e2aaa852ed715\out\fixtures-ad2e2aaa852ed715.exe)
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.73s
+     Running unittests src\lib.rs (target\debug\build\orchardfs-ipc/cdfcb6ad6552a77f\out\orchardfs_ipc-cdfcb6ad6552a77f.exe)
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src\lib.rs (target\debug\build\orchardfs-partition/df3c7708b886059b\out\orchardfs_partition-df3c7708b886059b.exe)
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src\lib.rs (target\debug\build\orchardfs-service/ef22ce2245de6a83\out\orchardfs_service-ef22ce2245de6a83.exe)
+running 22 tests
+test core::tests::disk_without_volumes_or_duplicate_is_ignored ... ok
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+     Running tests\ipc.rs (target\debug\build\orchardfs-service/bba69f71eaee3250\out\ipc-bba69f71eaee3250.exe)
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.11s
+     Running unittests src\lib.rs (target\debug\build\orchardfs-vfs/97eb3269a11fb7d9\out\orchardfs_vfs-97eb3269a11fb7d9.exe)
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src\lib.rs (target\debug\build\orchardfs-windisk/d23d1cd32ef87c7a\out\orchardfs_windisk-d23d1cd32ef87c7a.exe)
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src\lib.rs (target\debug\build\orchardfs-winmount/38b064f932dd11b2\out\orchardfs_winmount-38b064f932dd11b2.exe)
+running 9 tests
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+     Running tests\mount.rs (target\debug\build\orchardfs-winmount/8a48508a7d304a31\out\mount-8a48508a7d304a31.exe)
+running 2 tests
+test mount_fixtures_match_manifests ... ignored, needs WinFsp and tests/fixtures; mounts a drive letter
+test mount_memory_fs ... ignored, needs WinFsp; mounts a drive letter
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+EXIT=0
