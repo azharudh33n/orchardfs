@@ -32,7 +32,7 @@ Requirements:
 - cargo-about 0.9.3:
 
   ```powershell
-  cargo install cargo-about --locked --version 0.9.3
+  cargo install cargo-about --locked --features cli --version 0.9.3
   ```
 - .NET SDK 8 or later and WiX v6:
 

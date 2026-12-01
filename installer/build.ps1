@@ -14,7 +14,7 @@
 
   The version comes from [workspace.package] in the root Cargo.toml.
   Needs the WiX v6 .NET tool:  dotnet tool install --global wix --version 6.0.2
-  Needs cargo-about:           cargo install cargo-about --locked --version 0.9.3
+  Needs cargo-about:           cargo install cargo-about --locked --features cli --version 0.9.3
 
 .PARAMETER Stub
   Local validation only. Replaces missing binaries and icons with placeholders
@@ -127,7 +127,7 @@ function Test-NoticeData([string] $JsonPath) {
 function Update-ThirdPartyNotices {
     $aboutVersion = (& cargo about --version 2>$null) -join ' '
     if ($LASTEXITCODE -ne 0) {
-        throw "cargo-about not found. Install it with: cargo install cargo-about --locked --version $CargoAboutVersion"
+        throw "cargo-about not found. Install it with: cargo install cargo-about --locked --features cli --version $CargoAboutVersion"
     }
     if ($aboutVersion -notmatch "\b$([regex]::Escape($CargoAboutVersion))\b") {
         Write-Warning "cargo-about $CargoAboutVersion expected, found '$aboutVersion'. The notices can differ."

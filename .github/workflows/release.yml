@@ -70,7 +70,7 @@ jobs:
       - name: Install cargo-about
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo install cargo-about --locked --version $env:CARGO_ABOUT_VERSION
+          cargo install cargo-about --locked --features cli --version $env:CARGO_ABOUT_VERSION
           cargo about --version
 
       - name: Install WiX (hash-checked package)

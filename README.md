@@ -85,7 +85,7 @@ Everything runs in user mode. Orchard installs no kernel driver of its own.
 
 ## Build from source
 
-Requirements: Rust (rustup installs the version in `rust-toolchain.toml`), LLVM (for `libclang`), and for the installer the WiX 6 .NET tool and cargo-about (`cargo install cargo-about --locked --version 0.9.3`).
+Requirements: Rust (rustup installs the version in `rust-toolchain.toml`), LLVM (for `libclang`), and for the installer the WiX 6 .NET tool and cargo-about (`cargo install cargo-about --locked --features cli --version 0.9.3`).
 
 ```powershell
 cargo test --workspace --locked
