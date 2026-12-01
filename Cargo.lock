@@ -2886,6 +2886,7 @@ name = "orchardfs-app"
 version = "0.1.0"
 dependencies = [
  "orchardfs-ipc",
+ "orchardfs-windisk",
  "serde",
  "serde_json",
  "tauri",

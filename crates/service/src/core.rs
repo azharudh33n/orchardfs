@@ -127,8 +127,11 @@ pub struct NewDisk {
     /// `disk<N>` for `\\.\PhysicalDriveN`, `img<N>` for an image file.
     pub id: String,
     pub number: Option<u32>,
-    /// Device interface path, for removal events and eject.
+    /// Device interface path, for arrival and removal events.
     pub interface: Option<String>,
+    /// Plug and Play device instance id of the disk, sent to the app so it
+    /// can eject the device in the user's session.
+    pub device_instance_id: Option<String>,
     pub model: String,
     pub size: u64,
     pub removable: bool,
@@ -165,6 +168,7 @@ struct DiskEntry<M> {
     id: String,
     number: Option<u32>,
     interface: Option<String>,
+    device_instance_id: Option<String>,
     model: String,
     size: u64,
     removable: bool,
@@ -352,6 +356,7 @@ impl<P: Platform> Core<P> {
                 model: d.model.clone(),
                 size_bytes: d.size,
                 removable: d.removable,
+                device_instance_id: d.device_instance_id.clone(),
                 volumes: d.volumes.iter().map(VolEntry::to_ipc).collect(),
             })
             .collect()
@@ -417,6 +422,7 @@ impl<P: Platform> Core<P> {
             id: disk.id,
             number: disk.number,
             interface: disk.interface,
+            device_instance_id: disk.device_instance_id,
             model: disk.model,
             size: disk.size,
             removable: disk.removable,

@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 orchardfs-ipc = { path = "../../crates/ipc" }
+orchardfs-windisk = { path = "../../crates/windisk" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-notification = "2"

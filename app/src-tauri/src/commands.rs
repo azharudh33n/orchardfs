@@ -3,8 +3,9 @@
 use std::process::Command;
 
 use orchardfs_ipc::{Request, Response, Settings};
+use orchardfs_windisk::EjectOutcome;
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::ipc::{self, IpcError, Service, Snapshot};
@@ -15,7 +16,7 @@ pub const REPO_URL: &str = "https://github.com/azharudh33n/orchardfs";
 pub struct CmdError {
     /// `not_running`, `service`, `protocol`, `io` or `app`.
     kind: &'static str,
-    message: String,
+    pub(crate) message: String,
 }
 
 impl From<IpcError> for CmdError {
@@ -115,11 +116,42 @@ pub async fn unmount(app: AppHandle, volume_id: String) -> Result<(), CmdError> 
     Ok(())
 }
 
-#[tauri::command]
-pub async fn eject(app: AppHandle, disk_id: String) -> Result<(), CmdError> {
+/// Eject a disk. The service unmounts its volumes and releases it; then
+/// this process asks Windows to eject the device, because Windows refuses
+/// that from the service (session 0). Returns the text to show on success;
+/// a refused eject is an error with the reason.
+pub async fn eject_disk(app: &AppHandle, disk_id: String) -> Result<String, CmdError> {
+    let disk = app
+        .state::<Service>()
+        .snapshot()
+        .disks
+        .into_iter()
+        .find(|d| d.id == disk_id);
+    let model = disk
+        .as_ref()
+        .map_or_else(|| "The drive".to_string(), |d| d.model.clone());
+    let instance_id = disk.and_then(|d| d.device_instance_id);
     expect_ok(ipc::request_async(Request::Eject { disk_id }).await?)?;
-    ipc::refresh_disks(&app).await;
-    Ok(())
+    ipc::refresh_disks(app).await;
+    let Some(instance_id) = instance_id else {
+        return Ok(format!("{model} was released."));
+    };
+    let outcome =
+        tauri::async_runtime::spawn_blocking(move || orchardfs_windisk::eject_device(&instance_id))
+            .await
+            .map_err(|e| app_error(format!("Couldn't eject {model}: {e}")))?;
+    match outcome {
+        Ok(EjectOutcome::Ejected) => Ok(format!("You can unplug {model} now.")),
+        Ok(EjectOutcome::NotRemovable) => Ok(format!(
+            "{model} was released. It isn't a removable drive, so Windows can't eject it."
+        )),
+        Err(reason) => Err(app_error(format!("Couldn't eject {model}: {reason}."))),
+    }
+}
+
+#[tauri::command]
+pub async fn eject(app: AppHandle, disk_id: String) -> Result<String, CmdError> {
+    eject_disk(&app, disk_id).await
 }
 
 #[tauri::command]

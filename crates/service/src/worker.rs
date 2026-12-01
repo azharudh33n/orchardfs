@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, SyncSender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use orchardfs_engine::{open_image, open_volumes, OpenedVolume};
 use orchardfs_ipc::{Event, Request, Response};
@@ -56,6 +57,54 @@ pub enum DeviceEvent {
     Removed,
 }
 
+/// How long a disk released by [`Request::Eject`] is left alone while it is
+/// still present: the app asks Windows to eject the device in this time.
+/// If the device is still there afterwards (the eject was refused or never
+/// asked for), the disk is scanned and mounted again.
+pub const EJECT_WINDOW: Duration = Duration::from_secs(15);
+
+/// Disks released by [`Request::Eject`], by device interface path, with the
+/// time their [`EJECT_WINDOW`] ends.
+#[derive(Debug, Default)]
+pub struct Ejecting {
+    entries: Vec<(String, Instant)>,
+}
+
+impl Ejecting {
+    /// Start the eject window of `interface` at `now`.
+    pub fn begin(&mut self, interface: String, now: Instant) {
+        self.remove(&interface);
+        self.entries.push((interface, now + EJECT_WINDOW));
+    }
+
+    /// `interface` is in its eject window: do not scan (mount) it.
+    pub fn holds(&self, interface: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|(i, _)| i.eq_ignore_ascii_case(interface))
+    }
+
+    /// The device went away (or is scanned again): end its window.
+    pub fn remove(&mut self, interface: &str) {
+        self.entries
+            .retain(|(i, _)| !i.eq_ignore_ascii_case(interface));
+    }
+
+    /// End of the earliest window.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.entries.iter().map(|&(_, t)| t).min()
+    }
+
+    /// Remove and return the interfaces whose window ended at `now`.
+    pub fn expired(&mut self, now: Instant) -> Vec<String> {
+        let (done, open) = std::mem::take(&mut self.entries)
+            .into_iter()
+            .partition(|&(_, t)| t <= now);
+        self.entries = open;
+        done.into_iter().map(|(i, _)| i).collect()
+    }
+}
+
 pub struct WorkerConfig {
     /// Watch and scan physical disks.
     pub physical: bool,
@@ -85,6 +134,7 @@ where
                 system_disks: Vec::new(),
                 watches: HashMap::new(),
                 removing: HashMap::new(),
+                ejecting: Ejecting::default(),
                 next_image: 0,
             };
             worker.start(&config.images);
@@ -103,6 +153,9 @@ struct Worker<P: Platform> {
     /// Disks released on query-remove: watch (handle closed) and interface
     /// path, kept until the removal completes or fails.
     removing: HashMap<String, (HandleWatch, Option<String>)>,
+    /// Disks released by Eject, not scanned until they leave or their
+    /// window ends.
+    ejecting: Ejecting,
     next_image: u32,
 }
 
@@ -121,8 +174,31 @@ impl<P: Platform> Worker<P> {
         }
     }
 
+    /// Next command; ends eject windows while waiting. `None` when every
+    /// sender is gone.
+    fn next_command(&mut self, rx: &Receiver<Command>) -> Option<Command> {
+        loop {
+            let Some(deadline) = self.ejecting.next_deadline() else {
+                return rx.recv().ok();
+            };
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(cmd) => return Some(cmd),
+                Err(RecvTimeoutError::Timeout) => self.eject_windows_ended(),
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
+
+    /// Scan again the disks still present after their eject window.
+    fn eject_windows_ended(&mut self) {
+        for interface in self.ejecting.expired(Instant::now()) {
+            info!("an ejected disk is still connected: scanning it again");
+            self.disk_arrived(&interface);
+        }
+    }
+
     fn run(&mut self, rx: Receiver<Command>) {
-        while let Ok(cmd) = rx.recv() {
+        while let Some(cmd) = self.next_command(&rx) {
             match cmd {
                 Command::Shutdown => break,
                 Command::Request(req, caller, reply) => self.request(req, caller, reply),
@@ -141,6 +217,7 @@ impl<P: Platform> Worker<P> {
                 }
                 Command::DiskArrived(path) => self.disk_arrived(&path),
                 Command::DiskRemoved(path) => {
+                    self.ejecting.remove(&path);
                     if let Some(id) = self.core.disk_by_interface(&path) {
                         info!(disk = %id, "disk removed");
                         self.forget(&id);
@@ -219,9 +296,11 @@ impl<P: Platform> Worker<P> {
         }
     }
 
-    /// Unmount all volumes of the disk, release it, then ask Windows to
-    /// eject it on a separate thread (it can take seconds). The answer is
-    /// sent from there. If Windows refuses, the disk is scanned again.
+    /// Unmount all volumes of the disk and release it: close every handle
+    /// and stop its removal notifications. The app then asks Windows to
+    /// eject the device in the user's session (Windows refuses that from a
+    /// service). The disk is not scanned again during its [`EJECT_WINDOW`],
+    /// unless it leaves and comes back.
     fn eject(&mut self, disk_id: &str, reply: Sender<Response>) {
         let Some(removed) = self.core.remove_disk(disk_id) else {
             let _ = reply.send(Response::Error {
@@ -229,27 +308,15 @@ impl<P: Platform> Worker<P> {
             });
             return;
         };
-        // Unregister before ejecting: our own query-remove callback must
-        // not wait on this thread.
+        // Close our handle to the disk and unregister: the eject must not
+        // find an open handle, nor wait on a query-remove answer from us.
         self.watches.remove(disk_id);
-        info!(disk = %disk_id, "eject requested");
-        let Some(interface) = removed.interface.filter(|_| self.physical) else {
-            let _ = reply.send(Response::Ok);
-            return;
-        };
-        let tx = self.tx.clone();
-        let disk_id = disk_id.to_string();
-        thread::spawn(move || match devices::request_eject(&interface) {
-            Ok(ejected) => {
-                info!(disk = %disk_id, ejected, "disk released for removal");
-                let _ = reply.send(Response::Ok);
-            }
-            Err(message) => {
-                warn!(disk = %disk_id, "{message}");
-                let _ = reply.send(Response::Error { message });
-                let _ = tx.send(Command::DiskArrived(interface));
-            }
-        });
+        self.removing.remove(disk_id);
+        if let Some(interface) = removed.interface {
+            self.ejecting.begin(interface, Instant::now());
+        }
+        info!(disk = %disk_id, "disk released for eject");
+        let _ = reply.send(Response::Ok);
     }
 
     fn device_event(&mut self, disk_id: &str, event: DeviceEvent, done: Option<Sender<()>>) {
@@ -291,6 +358,10 @@ impl<P: Platform> Worker<P> {
     }
 
     fn disk_arrived(&mut self, interface: &str) {
+        if self.ejecting.holds(interface) {
+            debug!("{interface} is being ejected: not scanned");
+            return;
+        }
         let number = match devices::disk_number(interface) {
             Ok(n) => n,
             Err(e) => {
@@ -332,11 +403,15 @@ impl<P: Platform> Worker<P> {
             }
             Err(e) => warn!(disk = %id, "no removal notifications for this disk: {e}"),
         }
+        let device_instance_id = devices::instance_id(interface)
+            .map_err(|e| warn!(disk = %id, "no device instance id (cannot be ejected): {e}"))
+            .ok();
         self.core.add_disk(
             NewDisk {
                 id,
                 number: Some(number),
                 interface: Some(interface.to_string()),
+                device_instance_id,
                 model: info
                     .as_ref()
                     .map(|i| i.model.clone())
@@ -373,6 +448,7 @@ impl<P: Platform> Worker<P> {
                 id,
                 number: None,
                 interface: None,
+                device_instance_id: None,
                 model: path.file_name().map_or_else(
                     || path.display().to_string(),
                     |n| n.to_string_lossy().into_owned(),
@@ -401,5 +477,66 @@ fn scan(device: &Arc<dyn BlockDevice>, id: &str) -> Option<Vec<OpenedVolume>> {
             error!(disk = %id, "reading the disk crashed the reader; disk ignored");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const USB: &str = r"\?\USBSTOR#Disk&Ven_JMicron#1&0#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}";
+
+    #[test]
+    fn an_ejecting_disk_is_not_scanned_during_its_window() {
+        let t0 = Instant::now();
+        let mut e = Ejecting::default();
+        assert!(!e.holds(USB));
+        assert_eq!(e.next_deadline(), None);
+        e.begin(USB.to_string(), t0);
+        // Interface paths compare case-insensitively.
+        assert!(e.holds(&USB.to_lowercase()));
+        assert_eq!(e.next_deadline(), Some(t0 + EJECT_WINDOW));
+        let almost = t0 + EJECT_WINDOW - Duration::from_millis(1);
+        assert!(e.expired(almost).is_empty());
+        assert!(e.holds(USB), "no remount inside the eject window");
+    }
+
+    #[test]
+    fn a_disk_still_present_after_its_window_is_scanned_again() {
+        let t0 = Instant::now();
+        let mut e = Ejecting::default();
+        e.begin(USB.to_string(), t0);
+        e.begin("other".to_string(), t0 + Duration::from_secs(5));
+        assert_eq!(e.expired(t0 + EJECT_WINDOW), [USB]);
+        assert!(!e.holds(USB), "scanned normally after the window");
+        assert!(e.holds("other"));
+        assert_eq!(
+            e.next_deadline(),
+            Some(t0 + Duration::from_secs(5) + EJECT_WINDOW)
+        );
+    }
+
+    #[test]
+    fn a_disk_that_left_is_not_scanned_again() {
+        let t0 = Instant::now();
+        let mut e = Ejecting::default();
+        e.begin(USB.to_string(), t0);
+        e.remove(&USB.to_uppercase());
+        assert!(!e.holds(USB));
+        assert!(e.expired(t0 + EJECT_WINDOW).is_empty());
+        assert_eq!(e.next_deadline(), None);
+    }
+
+    #[test]
+    fn ejecting_again_restarts_the_window() {
+        let t0 = Instant::now();
+        let mut e = Ejecting::default();
+        e.begin(USB.to_string(), t0);
+        e.begin(USB.to_string(), t0 + Duration::from_secs(10));
+        assert!(e.expired(t0 + EJECT_WINDOW).is_empty());
+        assert_eq!(
+            e.expired(t0 + Duration::from_secs(10) + EJECT_WINDOW),
+            [USB]
+        );
     }
 }

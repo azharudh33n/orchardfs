@@ -42,7 +42,7 @@ Early releases are not code-signed yet. Windows SmartScreen can show "Windows pr
 
 - **Open a drive**: plug it in. It appears in File Explorer under "This PC". The Orchard tray icon shows the drive letter.
 - **Encrypted APFS drive**: open Orchard from the tray, select **Unlock…** and type the volume password. Orchard does not store the password.
-- **Eject**: right-click the tray icon and select **Eject**, or use "Safely Remove Hardware".
+- **Eject**: right-click the tray icon and select **Eject**, or select **Eject** in the Orchard window. Orchard unmounts the drive's volumes, then asks Windows to eject the drive. When Windows refuses (for example, a program still uses the drive), Orchard shows the reason and mounts the volumes again after about 15 seconds. You can also use "Safely Remove Hardware".
 - **Settings**: turn off automatic mounting, show hidden Mac files, or start Orchard at sign-in.
 - **Uninstall**: remove "Orchard" in Settings > Apps. This removes the service, the program files and the PATH entry. WinFsp stays installed, because other programs can use it. The app's WebView2 data in `%LOCALAPPDATA%\Orchard.App` stays, and the settings and logs in `C:\ProgramData\Orchard` can stay. Delete these folders if you do not need them.
 
@@ -77,7 +77,7 @@ orchard mount backup.img --letter M   # mount an image until Ctrl+C
 | `crates/hfsplus`, `crates/apfs`, `crates/decmpfs` | Readers written from Apple's public specifications (TN1150, Apple File System Reference). GPL implementations were not copied. |
 | `crates/partition`, `crates/engine` | Find Mac volumes on GPT, Apple Partition Map and MBR disks |
 | `crates/winmount` | Presents a volume to Windows through WinFsp, read-only |
-| `crates/service` | Background service: detects drives, mounts, unlocks, ejects |
+| `crates/service` | Background service: detects drives, mounts, unlocks, releases drives for eject |
 | `app/` | Tray and desktop app (Tauri) |
 | `installer/` | WiX setup that installs everything |
 

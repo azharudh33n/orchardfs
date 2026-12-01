@@ -1,5 +1,9 @@
-//! Disk devices: enumeration, arrival/removal notifications, safe removal
-//! and eject, through the Configuration Manager (`cfgmgr32`).
+//! Disk devices: enumeration, device instance ids and arrival/removal
+//! notifications, through the Configuration Manager (`cfgmgr32`).
+//!
+//! The service never asks Windows to eject a device: Windows refuses that
+//! from session 0. On Eject the worker only releases the disk, and the app
+//! ejects it in the user's session (`orchardfs_windisk::eject_device`).
 //!
 //! Notification callbacks run on Windows thread-pool threads. They never do
 //! real work: they post a [`Command`] to the worker. The one exception is
@@ -21,17 +25,14 @@ use std::time::Duration;
 
 use windows::core::PCWSTR;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Get_DevNode_Registry_PropertyW, CM_Get_Device_Interface_ListW,
-    CM_Get_Device_Interface_List_SizeW, CM_Get_Device_Interface_PropertyW, CM_Get_Parent,
-    CM_Locate_DevNodeW, CM_Register_Notification, CM_Request_Device_EjectW,
-    CM_Unregister_Notification, CM_DEVCAP_REMOVABLE, CM_DRP_CAPABILITIES,
-    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_LOCATE_DEVNODE_NORMAL, CM_NOTIFY_ACTION,
+    CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
+    CM_Get_Device_Interface_PropertyW, CM_Register_Notification, CM_Unregister_Notification,
+    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_NOTIFY_ACTION,
     CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL, CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL,
     CM_NOTIFY_ACTION_DEVICEQUERYREMOVE, CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED,
     CM_NOTIFY_ACTION_DEVICEREMOVECOMPLETE, CM_NOTIFY_ACTION_DEVICEREMOVEPENDING,
     CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE,
     CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE, CONFIGRET, CR_BUFFER_SMALL, CR_SUCCESS, HCMNOTIFICATION,
-    PNP_VETO_TYPE,
 };
 use windows::Win32::Devices::Properties::{DEVPKEY_Device_InstanceId, DEVPROPTYPE};
 use windows::Win32::Foundation::HANDLE;
@@ -364,8 +365,10 @@ unsafe extern "system" fn on_handle(
     ERROR_SUCCESS
 }
 
-/// Device instance id (NUL-terminated UTF-16) of a device interface.
-fn interface_instance_id(interface: &str) -> io::Result<Vec<u16>> {
+/// Plug and Play device instance id of the device behind a device
+/// interface (for a disk interface: the disk device, e.g.
+/// `SCSI\DISK&VEN_...\...`).
+pub fn instance_id(interface: &str) -> io::Result<String> {
     let path = wide(interface);
     let mut ty = DEVPROPTYPE(0);
     let mut size = 0u32;
@@ -397,76 +400,8 @@ fn interface_instance_id(interface: &str) -> io::Result<Vec<u16>> {
             0,
         )
     })?;
-    Ok(buf)
-}
-
-fn is_removable(devinst: u32) -> bool {
-    let mut caps = 0u32;
-    let mut len = 4u32;
-    // SAFETY: `caps` is a live 4-byte buffer and `len` says so.
-    let cr = unsafe {
-        CM_Get_DevNode_Registry_PropertyW(
-            devinst,
-            CM_DRP_CAPABILITIES,
-            None,
-            Some((&mut caps as *mut u32).cast()),
-            &mut len,
-            0,
-        )
-    };
-    cr == CR_SUCCESS && caps & CM_DEVCAP_REMOVABLE.0 != 0
-}
-
-/// Ask Windows to eject the disk: the nearest removable device at or above
-/// the disk (for USB, the USB device), as "Safely Remove Hardware" does.
-///
-/// Returns `Ok(false)` when there is no removable device to eject (e.g. an
-/// internal disk); the disk is then only released. `Err` carries the reason
-/// Windows refused (veto).
-pub fn request_eject(interface: &str) -> Result<bool, String> {
-    let instance = interface_instance_id(interface).map_err(|e| e.to_string())?;
-    let mut node = 0u32;
-    // SAFETY: `instance` is NUL-terminated; `node` is a live out-parameter.
-    check("CM_Locate_DevNode", unsafe {
-        CM_Locate_DevNodeW(
-            &mut node,
-            PCWSTR(instance.as_ptr()),
-            CM_LOCATE_DEVNODE_NORMAL,
-        )
-    })
-    .map_err(|e| e.to_string())?;
-    let mut target = None;
-    for _ in 0..4 {
-        if is_removable(node) {
-            target = Some(node);
-            break;
-        }
-        let mut parent = 0u32;
-        // SAFETY: `parent` is a live out-parameter.
-        if unsafe { CM_Get_Parent(&mut parent, node, 0) } != CR_SUCCESS {
-            break;
-        }
-        node = parent;
-    }
-    let Some(target) = target else {
-        return Ok(false);
-    };
-    let mut veto = PNP_VETO_TYPE(0);
-    let mut name = [0u16; 512];
-    // SAFETY: `veto` and `name` are live; passing them also stops Windows
-    // from showing its own veto dialog.
-    let cr = unsafe { CM_Request_Device_EjectW(target, Some(&mut veto), Some(&mut name), 0) };
-    if cr == CR_SUCCESS {
-        return Ok(true);
-    }
-    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-    let who = String::from_utf16_lossy(&name[..len]);
-    Err(format!(
-        "Windows could not eject the disk (veto type {}{}{})",
-        veto.0,
-        if who.is_empty() { "" } else { ", by " },
-        who
-    ))
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Ok(String::from_utf16_lossy(&buf[..len]))
 }
 
 #[cfg(test)]
@@ -497,5 +432,9 @@ mod tests {
             system.iter().all(|n| numbers.contains(n)),
             "system disks {system:?} not among {numbers:?}"
         );
+        for p in &interfaces {
+            let id = instance_id(p).unwrap();
+            assert!(!id.is_empty() && !id.contains('\0'), "{p}: {id:?}");
+        }
     }
 }

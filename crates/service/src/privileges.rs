@@ -11,7 +11,6 @@
 //!   session about a new or removed drive letter with
 //!   `BroadcastSystemMessage(BSM_ALLDESKTOPS)`, which requires it. Without
 //!   it the drive can be late to appear in Explorer.
-//! * `SeUndockPrivilege`: `CM_Request_Device_Eject` (Eject button).
 //! * `SeIncreaseWorkingSetPrivilege`: harmless, every user has it.
 //!
 //! Everything else is removed (`SE_PRIVILEGE_REMOVED`, which cannot be
@@ -31,6 +30,9 @@
 //!   to read the client's SID. The Orchard app asks for identification
 //!   level anyway (`SECURITY_IDENTIFICATION`).
 //! * Registry (`DriveIcons`) and data folder writes are granted by ACLs.
+//! * `SeUndockPrivilege`: the service does not eject devices. On Eject it
+//!   only releases the disk; the app asks Windows to eject the device in
+//!   the user's session.
 
 use std::io;
 
@@ -45,12 +47,11 @@ use windows::Win32::Security::{
 use crate::winsec;
 
 /// Privileges the service keeps (see the module documentation).
-pub const KEEP: [&str; 5] = [
+pub const KEEP: [&str; 4] = [
     "SeChangeNotifyPrivilege",
     "SeCreateGlobalPrivilege",
     "SeIncreaseWorkingSetPrivilege",
     "SeTcbPrivilege",
-    "SeUndockPrivilege",
 ];
 
 pub fn keep(name: &str) -> bool {
@@ -132,7 +133,7 @@ mod tests {
         for name in [
             "SeChangeNotifyPrivilege",
             "SeTcbPrivilege",
-            "seundockprivilege",
+            "secreateglobalprivilege",
         ] {
             assert!(keep(name), "{name}");
         }
@@ -144,6 +145,7 @@ mod tests {
             "SeImpersonatePrivilege",
             "SeBackupPrivilege",
             "SeRestorePrivilege",
+            "SeUndockPrivilege",
         ] {
             assert!(!keep(name), "{name}");
         }

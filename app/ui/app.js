@@ -86,15 +86,15 @@ function findVolume(/** @type {string} */ id) {
 
 /**
  * Run a service command with a busy flag on `key`.
- * @param {string} key @param {string} cmd @param {any} args @param {() => string} done
+ * @param {string} key @param {string} cmd @param {any} args @param {(result: any) => string} done
  */
 async function act(key, cmd, args, done) {
   if (state.busy.has(key)) return;
   state.busy.add(key);
   render();
   try {
-    await invoke(cmd, args);
-    const text = done();
+    const result = await invoke(cmd, args);
+    const text = done(result);
     if (text) announce(text);
     return true;
   } catch (e) {
@@ -120,9 +120,15 @@ const mount = (/** @type {any} */ v) =>
 const unmount = (/** @type {any} */ v) =>
   act(`unmount:${v.id}`, "unmount", { volumeId: v.id }, () => `${v.name} unmounted`);
 
+/** The service releases the disk, then the app asks Windows to eject it; the
+ * command returns the text to show, or fails with the reason Windows gave. */
 async function eject(/** @type {any} */ d) {
-  const ok = await act(`eject:${d.id}`, "eject", { diskId: d.id }, () => "");
-  if (ok) addNotice("success", `${d.model} can be removed. It's safe to unplug the drive now.`);
+  let text = "";
+  const ok = await act(`eject:${d.id}`, "eject", { diskId: d.id }, (/** @type {any} */ r) => {
+    text = typeof r === "string" && r ? r : `${d.model} was released.`;
+    return "";
+  });
+  if (ok) addNotice("success", text);
 }
 
 const openDrive = (/** @type {string} */ letter) =>

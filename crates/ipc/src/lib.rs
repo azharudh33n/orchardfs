@@ -35,7 +35,10 @@ pub enum Request {
         password: String,
         letter: Option<char>,
     },
-    /// Unmount every volume of the disk and release it for safe removal.
+    /// Unmount every volume of the disk and release it (close every
+    /// handle) for safe removal. The service does not ask Windows to eject
+    /// the device: the app does that in the user's session, with
+    /// [`Disk::device_instance_id`], after this request answers `Ok`.
     Eject {
         disk_id: String,
     },
@@ -98,6 +101,11 @@ pub struct Disk {
     pub model: String,
     pub size_bytes: u64,
     pub removable: bool,
+    /// Plug and Play device instance id of the disk device (e.g.
+    /// `SCSI\DISK&VEN_...\...`), used by the app to eject it. `None` for
+    /// image files. Absent in messages from older services.
+    #[serde(default)]
+    pub device_instance_id: Option<String>,
     pub volumes: Vec<Volume>,
 }
 
@@ -223,6 +231,23 @@ mod tests {
             serde_json::to_string(&v).unwrap(),
             r#"{"id":"d/v","name":"Mac SSD","fs":"apfs","size_bytes":1,"free_bytes":0,"encrypted":false,"state":{"state":"mounted","letter":"M"}}"#
         );
+    }
+
+    #[test]
+    fn disk_instance_id_is_optional_on_the_wire() {
+        let old = r#"{"id":"disk3","number":3,"model":"T7","size_bytes":1,"removable":true,"volumes":[]}"#;
+        let d: Disk = serde_json::from_str(old).unwrap();
+        assert_eq!(d.device_instance_id, None);
+        let new = Disk {
+            device_instance_id: Some(r"USBSTOR\DISK&VEN_X\1".into()),
+            ..d
+        };
+        let json = serde_json::to_string(&new).unwrap();
+        assert!(
+            json.contains(r#""device_instance_id":"USBSTOR\\DISK&VEN_X\\1""#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<Disk>(&json).unwrap(), new);
     }
 
     #[test]

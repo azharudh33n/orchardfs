@@ -3,7 +3,7 @@
 use std::thread;
 use std::time::Duration;
 
-use orchardfs_ipc::{Request, Response, VolumeState};
+use orchardfs_ipc::VolumeState;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -185,29 +185,10 @@ fn on_menu(app: &AppHandle, id: &str) {
 }
 
 fn eject(app: AppHandle, disk_id: String) {
-    let model = app
-        .state::<ipc::Service>()
-        .snapshot()
-        .disks
-        .iter()
-        .find(|d| d.id == disk_id)
-        .map_or_else(|| "The drive".to_string(), |d| d.model.clone());
     tauri::async_runtime::spawn(async move {
-        match ipc::request_async(Request::Eject { disk_id }).await {
-            Ok(Response::Ok) => {
-                ipc::refresh_disks(&app).await;
-                crate::notify(
-                    &app,
-                    &format!("{model} can be removed"),
-                    "It's safe to unplug the drive now.",
-                );
-            }
-            Ok(other) => crate::notify(
-                &app,
-                &format!("Couldn't eject {model}"),
-                &format!("{other:?}"),
-            ),
-            Err(e) => crate::notify(&app, &format!("Couldn't eject {model}"), &e.to_string()),
+        match crate::commands::eject_disk(&app, disk_id).await {
+            Ok(text) => crate::notify(&app, "Eject", &text),
+            Err(e) => crate::notify(&app, "Eject failed", &e.message),
         }
     });
 }

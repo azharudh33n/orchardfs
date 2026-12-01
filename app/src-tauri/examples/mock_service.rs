@@ -169,6 +169,8 @@ fn ssd() -> Disk {
         model: "Samsung Portable SSD T7".into(),
         size_bytes: size,
         removable: true,
+        // No real device behind a mock disk: the app only reports it released.
+        device_instance_id: None,
         volumes: vec![
             Volume {
                 id: "disk2/p2/v0".into(),
@@ -199,6 +201,8 @@ fn usb_stick(mounted: bool) -> Disk {
         model: "SanDisk Ultra USB 3.0".into(),
         size_bytes: 61_530_000_000,
         removable: true,
+        // No real device behind a mock disk: the app only reports it released.
+        device_instance_id: None,
         volumes: vec![Volume {
             id: "disk3/p2/v0".into(),
             name: "Photos 2014".into(),
@@ -222,6 +226,8 @@ fn passport() -> Disk {
         model: "WD My Passport 25E2".into(),
         size_bytes: 2 * 1_000_204_886_016,
         removable: true,
+        // No real device behind a mock disk: the app only reports it released.
+        device_instance_id: None,
         volumes: vec![
             Volume {
                 id: "disk4/p2/v0".into(),

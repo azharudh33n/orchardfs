@@ -212,6 +212,7 @@ fn disk(id: &str, volumes: Vec<OpenedVolume>) -> NewDisk {
         id: id.into(),
         number: Some(3),
         interface: Some(format!(r"\\?\usbstor#{id}")),
+        device_instance_id: Some(format!(r"USBSTOR\DISK&VEN_ACME\{id}")),
         model: "ACME".into(),
         size: 1 << 20,
         removable: true,
@@ -353,6 +354,10 @@ fn disk_without_volumes_or_duplicate_is_ignored() {
     assert!(core.add_disk(disk("disk4", vec![readable("p1", "A", 1)]), true));
     assert!(!core.add_disk(disk("disk4", vec![readable("p1", "A", 1)]), true));
     assert_eq!(core.disks().len(), 1);
+    assert_eq!(
+        core.disks()[0].device_instance_id.as_deref(),
+        Some(r"USBSTOR\DISK&VEN_ACME\disk4")
+    );
     assert_eq!(fx.os().mounted.len(), 1);
 }
 

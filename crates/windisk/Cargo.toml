@@ -1,6 +1,6 @@
 [package]
 name = "orchardfs-windisk"
-description = "Read-only access to Windows physical disks as a block device"
+description = "Read-only access to Windows physical disks as a block device, and safe removal"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,7 @@ orchardfs-vfs = { path = "../vfs" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",
     "Win32_System_IO",
     "Win32_System_Ioctl",
