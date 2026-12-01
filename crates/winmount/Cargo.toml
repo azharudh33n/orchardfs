@@ -1,0 +1,30 @@
+[package]
+name = "orchardfs-winmount"
+description = "Mount a read-only Orchard filesystem as a Windows drive with WinFsp"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+macmount-vfs = { path = "../vfs" }
+unicode-normalization = "0.1.24"
+
+[target.'cfg(windows)'.dependencies]
+winfsp = { version = "0.13.2", default-features = false, features = ["delayload"] }
+windows = { version = "0.61.3", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+] }
+
+[build-dependencies]
+winfsp = { version = "0.13.2", default-features = false, features = ["delayload"] }
+
+[dev-dependencies]
+orchardfs-engine = { path = "../engine" }
+proptest = "1.7"
+sha2 = "0.10.9"
+serde_json = "1.0.145"
+flate2 = "1.1"

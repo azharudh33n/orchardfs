@@ -1,0 +1,4 @@
+[env]
+# bindgen (winfsp-sys) needs libclang. Default LLVM location on Windows and on
+# GitHub Windows runners. An existing LIBCLANG_PATH wins.
+LIBCLANG_PATH = { value = 'C:\Program Files\LLVM\bin', force = false }
