@@ -189,3 +189,22 @@ See `08-uninstall.txt`. Uninstall is clean apart from the leftovers in F-08.
 - **High** for reader correctness, write protection, CLI robustness, encrypted unlock, install and uninstall on this PC. Every claim is backed by independent hashes or logs.
 - **Medium** for the Explorer drive icon and the app/service integration. They were exercised through the service dev mode and UI Automation, not with a real drive and the LocalSystem service mounting globally.
 - **None** for hardware arrival/removal and fresh-machine install, which were NOT RUN.
+
+## Addendum: hardware and fixed-build verification (2026-12-01, CEO with the user)
+
+Build: `main` after the security, hardening, hygiene and eject fixes, installed with `dist\OrchardSetup-0.1.0-x64.exe` on this PC.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Physical Mac drive read (`orchard list/info/ls disk:5`, elevated) | PASS | USB UAS enclosure (JMicron 152D:0578), GPT, APFS volume "Azharudheen Mac", 700 GB, case-insensitive |
+| Bulk copy from physical drive (`orchard cp -r`) | PASS | 6,814 files, 4.39 GB; 342/342 JSON parse; 398/400 sampled images decode (2 failures: paths > 260 chars for the image tool, JPEG headers valid) |
+| Service auto-mount of a present disk at service start | PASS | I: "Azharudheen Mac", file system `APFS`, used/free correct, visible to the non-elevated user session |
+| Drive content through the mount | PASS | 20 random files: SHA-256 equal to the CLI copy |
+| Write protection on the physical drive | PASS | `New-Item I:\...` → "The media is write protected." |
+| Data folder ACL after install | PASS | `C:\ProgramData\Orchard`: SYSTEM F, Administrators F, Users RX, not inherited |
+| Auto-mount on plug-in (device arrival) | PASS | after replug: I: mounted, DriveIcons label set |
+| Eject (service release + PnP eject in user session) | PASS (after fix) | service `eject` → Ok, I: gone; `CM_Request_Device_EjectW` on the USB parent → CR_SUCCESS; DriveIcons entry removed. The first build's service-side eject failed ("veto type 0") and was fixed by moving the PnP eject to the app. |
+| Safely Remove from the user session while mounted | PASS | service released the disk on query-remove; device ejected |
+| Service log after upgrade over an old `logs` folder | FIXED | "cannot open the log: Access is denied" with a pre-existing logs folder; installer now applies the protected ACL to `logs` too |
+
+Not run: tray-menu click itself (the same commands were driven over IPC), a clean-VM install including the WinFsp install step, Windows 10, multi-volume APFS containers on hardware.
