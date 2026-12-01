@@ -27,6 +27,14 @@ const JHDR_CHECKSUM_LEN: usize = 44;
 const BLHDR_CHECKSUM_LEN: usize = 32;
 const MAX_BLOCK_BYTES: u64 = 16 << 20;
 const MAX_BLOCK_LIST: u64 = 1 << 20;
+/// Largest journal (header plus circular buffer) we replay. newfs_hfs
+/// makes journals of 8 to 512 MiB; anything larger is treated as hostile,
+/// because replay may read the whole buffer.
+const MAX_JOURNAL_SIZE: u64 = 1 << 30;
+/// Total replay budget: the sum of the sizes of all journaled blocks
+/// (killed ones included) across every block list. It is checked before
+/// any block data is allocated or read, so it bounds the memory and I/O of
+/// replay. A journal that needs more is not replayed (with a warning).
 const MAX_OVERLAY_BYTES: u64 = 512 << 20;
 
 /// `lastMountedVersion` values of implementations known to keep the journal
@@ -223,24 +231,50 @@ fn try_replay(
     {
         return Err(corrupt("journal header values out of range"));
     }
+    if size > MAX_JOURNAL_SIZE {
+        return Err(corrupt(format!(
+            "journal of {size} bytes is larger than the {MAX_JOURNAL_SIZE}-byte limit"
+        )));
+    }
     let j = Journal {
         dev: &**dev,
         base,
         size,
         jhdr_size,
     };
+    let sectors = replay_lists(&j, endian, start, end, blhdr_size, dev.size(), warnings)?;
+    Ok(finish(dev, sectors, warnings))
+}
 
+/// Walk the block lists from `start` to `end` and collect the replayed
+/// sectors. Every size is checked against the journal and against
+/// [`MAX_OVERLAY_BYTES`] before anything is allocated for it.
+fn replay_lists(
+    j: &Journal<'_>,
+    endian: Endian,
+    start: u64,
+    end: u64,
+    blhdr_size: u64,
+    dev_size: u64,
+    warnings: &mut Vec<String>,
+) -> Result<BTreeMap<u64, Box<[u8; SECTOR as usize]>>> {
+    let jhdr_size = j.jhdr_size;
+    let buffer = j.size - jhdr_size;
+    // Bytes of the circular buffer from start to end. The block lists must
+    // tile exactly this distance, so replay reads at most one lap.
+    let distance = if end >= start {
+        end - start
+    } else {
+        buffer - (start - end)
+    };
     let mut sectors: BTreeMap<u64, Box<[u8; SECTOR as usize]>> = BTreeMap::new();
     let mut total: u64 = 0;
+    let mut walked: u64 = 0;
     let mut cur = start;
     let mut blhdr = vec![0u8; blhdr_size as usize];
-    let max_lists = (size - jhdr_size) / SECTOR + 1;
     let mut lists = 0u64;
     while cur != end {
         lists += 1;
-        if lists > max_lists {
-            return Err(corrupt("journal block lists do not reach the end offset"));
-        }
         let data_pos = j.read(cur, &mut blhdr)?;
         let num_blocks = u64::from(endian.u16(&blhdr, 2)?);
         let bytes_used = u64::from(endian.u32(&blhdr, 4)?);
@@ -251,7 +285,7 @@ fn try_replay(
             break;
         }
         if bytes_used < blhdr_size
-            || bytes_used > size - jhdr_size
+            || bytes_used > distance - walked
             || 16 * (num_blocks + 1) > blhdr_size
         {
             return Err(corrupt(format!("journal block list {lists} has bad sizes")));
@@ -273,9 +307,17 @@ fn try_replay(
                 "journal block list {lists}: block sizes do not add up"
             )));
         };
-        // Validate the whole block list before applying any of it.
-        let mut blocks = Vec::new();
-        let mut pos = data_pos;
+        // The block sizes add up to `payload`: charge it to the budget
+        // before reading or allocating any block of this list.
+        total += payload;
+        if total > MAX_OVERLAY_BYTES {
+            return Err(corrupt(format!(
+                "journal replay needs more than {} MiB of memory",
+                MAX_OVERLAY_BYTES >> 20
+            )));
+        }
+        // Validate the whole block list before reading or applying any of it.
+        let mut infos = Vec::with_capacity(count as usize);
         for i in 1..=count {
             let off = (16 * i) as usize;
             let bnum = endian.u64(&blhdr, off)?;
@@ -283,56 +325,71 @@ fn try_replay(
             if bsize > MAX_BLOCK_BYTES {
                 return Err(corrupt("journal block too large"));
             }
-            let mut data = vec![0u8; bsize as usize];
-            pos = j.read(pos, &mut data)?;
-            if bnum == u64::MAX {
-                continue;
+            let target = if bnum == u64::MAX {
+                None // killed block: its data is in the stream but not replayed
+            } else {
+                Some(
+                    bnum.checked_mul(jhdr_size)
+                        .filter(|t| t % SECTOR == 0 && bsize % SECTOR == 0)
+                        .filter(|t| t.checked_add(bsize).is_some_and(|e| e <= dev_size))
+                        .ok_or_else(|| {
+                            corrupt(format!("journal block {bnum} outside the volume"))
+                        })?,
+                )
+            };
+            infos.push((target, bsize));
+        }
+        let mut blocks = Vec::with_capacity(infos.len());
+        let mut pos = data_pos;
+        for (target, bsize) in infos {
+            match target {
+                Some(target) => {
+                    let mut data = vec![0u8; bsize as usize];
+                    pos = j.read(pos, &mut data)?;
+                    blocks.push((target, data));
+                }
+                None => pos = j.wrap(pos + bsize),
             }
-            let target = bnum
-                .checked_mul(jhdr_size)
-                .filter(|t| t % SECTOR == 0 && bsize % SECTOR == 0)
-                .filter(|t| t.checked_add(bsize).is_some_and(|e| e <= dev.size()))
-                .ok_or_else(|| corrupt(format!("journal block {bnum} outside the volume")))?;
-            blocks.push((target, data));
         }
         // Block lists are applied in journal order, so later writes win.
         // (TN1150 marks the last list of a transaction with binfo[0].next,
         // but newer Mac OS X journals store a sequence number there; every
         // list between start and end belongs to a complete transaction.)
-        total += apply(&mut sectors, blocks);
-        if total > MAX_OVERLAY_BYTES {
-            return Err(corrupt("journal replay needs too much memory"));
-        }
+        apply(&mut sectors, blocks);
+        walked += bytes_used;
         cur = j.wrap(cur + bytes_used);
     }
+    Ok(sectors)
+}
+
+/// The overlay for the replayed sectors, or `None` when there are none.
+fn finish(
+    dev: &Arc<dyn BlockDevice>,
+    sectors: BTreeMap<u64, Box<[u8; SECTOR as usize]>>,
+    warnings: &mut Vec<String>,
+) -> Option<Overlay> {
     if sectors.is_empty() {
-        return Ok(None);
+        return None;
     }
     warnings.push(format!(
         "journal replayed in memory ({} sectors)",
         sectors.len()
     ));
-    Ok(Some(Overlay {
+    Some(Overlay {
         inner: dev.clone(),
         sectors,
-    }))
+    })
 }
 
 /// Copy replayed blocks into the sector map; later writes win.
-fn apply(
-    sectors: &mut BTreeMap<u64, Box<[u8; SECTOR as usize]>>,
-    blocks: Vec<(u64, Vec<u8>)>,
-) -> u64 {
-    let mut bytes = 0;
+fn apply(sectors: &mut BTreeMap<u64, Box<[u8; SECTOR as usize]>>, blocks: Vec<(u64, Vec<u8>)>) {
     for (target, data) in blocks {
         for (i, chunk) in data.chunks_exact(SECTOR as usize).enumerate() {
             let mut s = Box::new([0u8; SECTOR as usize]);
             s.copy_from_slice(chunk);
             sectors.insert(target / SECTOR + i as u64, s);
         }
-        bytes += data.len() as u64;
     }
-    bytes
 }
 
 #[cfg(test)]
@@ -348,5 +405,148 @@ mod tests {
             ck = (ck.wrapping_shl(8)) ^ ck.wrapping_add(i32::from(b));
         }
         assert_eq!(checksum(b"abc\0\0\0\0", 3), !(ck as u32));
+    }
+
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Sparse device: zeros except for written ranges; counts bytes read.
+    struct Sparse {
+        size: u64,
+        writes: Vec<(u64, Vec<u8>)>,
+        read: AtomicU64,
+    }
+
+    impl BlockDevice for Sparse {
+        fn size(&self) -> u64 {
+            self.size
+        }
+        fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            let end = offset + buf.len() as u64;
+            if end > self.size {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            self.read.fetch_add(buf.len() as u64, Ordering::Relaxed);
+            buf.fill(0);
+            for (at, data) in &self.writes {
+                let (from, to) = (offset.max(*at), end.min(at + data.len() as u64));
+                if from < to {
+                    buf[(from - offset) as usize..(to - offset) as usize]
+                        .copy_from_slice(&data[(from - at) as usize..(to - at) as usize]);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    const JBASE: u64 = 8192;
+    const BLHDR: u64 = 4096;
+
+    fn header() -> VolumeHeader {
+        VolumeHeader {
+            signature: crate::volume::SIG_HFSPLUS,
+            attributes: crate::volume::VOLUME_JOURNALED,
+            last_mounted_version: 0x4846_534A, // 'HFSJ'
+            journal_info_block: 1,
+            block_size: 4096,
+            total_blocks: 1,
+            free_blocks: 0,
+            finder_info: [0; 32],
+            extents_file: Default::default(),
+            catalog_file: Default::default(),
+            attributes_file: Default::default(),
+        }
+    }
+
+    /// A device with a big-endian journal of `jsize` bytes at [`JBASE`]
+    /// holding one block list of `blocks` journaled blocks of `bsize` bytes.
+    fn hostile_journal(dev_size: u64, jsize: u64, blocks: u16, bsize: u32) -> Sparse {
+        let mut jib = vec![0u8; 52];
+        jib[0..4].copy_from_slice(&JIB_IN_FS.to_be_bytes());
+        jib[36..44].copy_from_slice(&JBASE.to_be_bytes());
+        jib[44..52].copy_from_slice(&jsize.to_be_bytes());
+
+        let bytes_used = BLHDR + u64::from(blocks) * u64::from(bsize);
+        let mut list = vec![0u8; BLHDR as usize];
+        // Mac OS X counting: binfo[0] is included in num_blocks.
+        list[2..4].copy_from_slice(&(blocks + 1).to_be_bytes());
+        list[4..8].copy_from_slice(&(bytes_used as u32).to_be_bytes());
+        for i in 1..=usize::from(blocks) {
+            list[16 * i..16 * i + 8].copy_from_slice(&(i as u64 * 64).to_be_bytes());
+            list[16 * i + 8..16 * i + 12].copy_from_slice(&bsize.to_be_bytes());
+        }
+        let ck = checksum(&list[..BLHDR_CHECKSUM_LEN], 8);
+        list[8..12].copy_from_slice(&ck.to_be_bytes());
+
+        let mut hdr = vec![0u8; 512];
+        hdr[0..4].copy_from_slice(&JOURNAL_MAGIC.to_be_bytes());
+        hdr[4..8].copy_from_slice(&ENDIAN_MAGIC.to_be_bytes());
+        hdr[8..16].copy_from_slice(&SECTOR.to_be_bytes());
+        hdr[16..24].copy_from_slice(&((SECTOR + bytes_used) % jsize).to_be_bytes());
+        hdr[24..32].copy_from_slice(&jsize.to_be_bytes());
+        hdr[32..36].copy_from_slice(&(BLHDR as u32).to_be_bytes());
+        hdr[40..44].copy_from_slice(&(SECTOR as u32).to_be_bytes());
+        let ck = checksum(&hdr[..JHDR_CHECKSUM_LEN], 36);
+        hdr[36..40].copy_from_slice(&ck.to_be_bytes());
+
+        Sparse {
+            size: dev_size,
+            writes: vec![(4096, jib), (JBASE, hdr), (JBASE + SECTOR, list)],
+            read: AtomicU64::new(0),
+        }
+    }
+
+    fn run(dev: Sparse) -> (bool, Vec<String>, u64) {
+        let dev: Arc<Sparse> = Arc::new(dev);
+        let as_dyn: Arc<dyn BlockDevice> = dev.clone();
+        let mut warnings = Vec::new();
+        let replayed = replay(&as_dyn, &header(), &mut warnings).is_some();
+        (replayed, warnings, dev.read.load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn small_valid_list_replays() {
+        let (replayed, warnings, _) = run(hostile_journal(4 << 20, 1 << 20, 2, 4096));
+        assert!(replayed, "{warnings:?}");
+    }
+
+    #[test]
+    fn oversized_block_list_is_refused_before_reading_it() {
+        // 40 blocks of 16 MiB (640 MiB) in a 1 GiB journal: over budget.
+        let (replayed, warnings, read) = run(hostile_journal(2 << 30, 1 << 30, 40, 16 << 20));
+        assert!(!replayed);
+        assert!(
+            warnings.iter().any(|w| w.contains("more than 512 MiB")),
+            "{warnings:?}"
+        );
+        // Only the headers were read, none of the 640 MiB of block data.
+        assert!(read < 64 << 10, "{read} bytes read");
+    }
+
+    #[test]
+    fn oversized_journal_is_refused() {
+        let (replayed, warnings, read) = run(hostile_journal(3 << 30, 2 << 30, 1, 4096));
+        assert!(!replayed);
+        assert!(
+            warnings.iter().any(|w| w.contains("byte limit")),
+            "{warnings:?}"
+        );
+        assert!(read < 64 << 10, "{read} bytes read");
+    }
+
+    #[test]
+    fn block_list_larger_than_the_buffer_is_refused() {
+        // The list claims more bytes than the circular buffer holds.
+        let mut dev = hostile_journal(4 << 20, 1 << 20, 2, 4096);
+        let list = &mut dev.writes[2].1;
+        list[4..8].copy_from_slice(&(2u32 << 20).to_be_bytes());
+        let ck = checksum(&list[..BLHDR_CHECKSUM_LEN], 8);
+        list[8..12].copy_from_slice(&ck.to_be_bytes());
+        let (replayed, warnings, read) = run(dev);
+        assert!(!replayed);
+        assert!(
+            warnings.iter().any(|w| w.contains("bad sizes")),
+            "{warnings:?}"
+        );
+        assert!(read < 64 << 10, "{read} bytes read");
     }
 }

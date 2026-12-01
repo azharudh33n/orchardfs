@@ -33,8 +33,10 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use orchardfs_vfs::{Error, Result};
 
@@ -286,6 +288,144 @@ impl Decmpfs {
             return Err(corrupt("decoded size does not match header"));
         }
         Ok(out)
+    }
+}
+
+/// Cache of decoded chunks shared by the readers, keyed by
+/// `(file id, chunk index)` and bounded by the total size of the chunks it
+/// holds; the least recently used chunks are evicted first.
+///
+/// An inline payload is a single chunk of up to 64 MiB. Without a cache a
+/// small read of such a file decodes the whole payload every time, so a
+/// "zip bomb" in an attribute turns each 4 KiB read into a 64 MiB decode.
+/// With it, each chunk is decoded once while it stays cached.
+pub struct ChunkCache {
+    state: Mutex<CacheState>,
+}
+
+/// `(file id, chunk index)`.
+type ChunkKey = (u64, u64);
+
+struct CacheState {
+    /// Chunk and the tick of its last use.
+    map: HashMap<ChunkKey, (Arc<Vec<u8>>, u64)>,
+    /// Keys by tick of last use, oldest first.
+    order: BTreeMap<u64, ChunkKey>,
+    bytes: usize,
+    max_bytes: usize,
+    tick: u64,
+}
+
+/// Bookkeeping cost charged per cached chunk, so that many empty chunks
+/// cannot grow the map without bound.
+const CACHE_ENTRY_OVERHEAD: usize = 128;
+
+impl ChunkCache {
+    /// Default budget: 64 MiB of decoded data.
+    pub const DEFAULT_BYTES: usize = 64 << 20;
+
+    /// A cache holding at most `max_bytes` of decoded data.
+    pub fn new(max_bytes: usize) -> Self {
+        Self {
+            state: Mutex::new(CacheState {
+                map: HashMap::new(),
+                order: BTreeMap::new(),
+                bytes: 0,
+                max_bytes,
+                tick: 0,
+            }),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, CacheState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The cached chunk for `key`, marked as recently used.
+    pub fn get(&self, key: (u64, u64)) -> Option<Arc<Vec<u8>>> {
+        let mut st = self.lock();
+        st.tick += 1;
+        let tick = st.tick;
+        let (chunk, used) = st.map.get_mut(&key)?;
+        let chunk = chunk.clone();
+        let old = std::mem::replace(used, tick);
+        st.order.remove(&old);
+        st.order.insert(tick, key);
+        Some(chunk)
+    }
+
+    /// Cache `chunk` under `key`, evicting the least recently used chunks
+    /// to stay within budget. A chunk larger than the whole budget is not
+    /// cached.
+    pub fn insert(&self, key: (u64, u64), chunk: Arc<Vec<u8>>) {
+        let cost = chunk.len() + CACHE_ENTRY_OVERHEAD;
+        let mut st = self.lock();
+        if let Some((old, used)) = st.map.remove(&key) {
+            st.order.remove(&used);
+            st.bytes -= old.len() + CACHE_ENTRY_OVERHEAD;
+        }
+        if cost > st.max_bytes {
+            return;
+        }
+        while st.bytes + cost > st.max_bytes {
+            let Some((_, victim)) = st.order.pop_first() else {
+                break;
+            };
+            if let Some((old, _)) = st.map.remove(&victim) {
+                st.bytes -= old.len() + CACHE_ENTRY_OVERHEAD;
+            }
+        }
+        st.tick += 1;
+        let tick = st.tick;
+        st.order.insert(tick, key);
+        st.map.insert(key, (chunk, tick));
+        st.bytes += cost;
+    }
+
+    /// The cached chunk for `key`, or the result of `decode`, cached.
+    pub fn get_or_decode(
+        &self,
+        key: (u64, u64),
+        decode: impl FnOnce() -> Result<Vec<u8>>,
+    ) -> Result<Arc<Vec<u8>>> {
+        if let Some(c) = self.get(key) {
+            return Ok(c);
+        }
+        let c = Arc::new(decode()?);
+        self.insert(key, c.clone());
+        Ok(c)
+    }
+
+    /// Bytes of decoded data held, including bookkeeping.
+    pub fn bytes(&self) -> usize {
+        self.lock().bytes
+    }
+
+    /// Number of cached chunks.
+    pub fn len(&self) -> usize {
+        self.lock().map.len()
+    }
+
+    /// True when no chunk is cached.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl Default for ChunkCache {
+    fn default() -> Self {
+        Self::new(Self::DEFAULT_BYTES)
+    }
+}
+
+impl std::fmt::Debug for ChunkCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let st = self.lock();
+        f.debug_struct("ChunkCache")
+            .field("chunks", &st.map.len())
+            .field("bytes", &st.bytes)
+            .field("max_bytes", &st.max_bytes)
+            .finish()
     }
 }
 

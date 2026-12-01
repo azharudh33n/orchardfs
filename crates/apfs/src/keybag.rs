@@ -13,6 +13,7 @@ use orchardfs_vfs::{Error, Result};
 use crate::bytes::{corrupt, slice, u16_at, u32_at, u64_at, uuid_at};
 use crate::crypto::{
     block_unit, derive_password_key, unwrap_key, Tlv, XtsKey, MAX_PBKDF2_ITERATIONS,
+    MAX_PBKDF2_ITERATIONS_PER_UNLOCK,
 };
 use crate::object::{checksum_ok, ObjHeader, Store};
 
@@ -30,10 +31,17 @@ const APFS_KEYBAG_VERSION: u16 = 2;
 const KEYBAG_ENTRY_MAX: usize = 512;
 /// Largest keybag we read. Real ones fill a single block.
 const MAX_KEYBAG_BLOCKS: u64 = 16;
-/// Most unlock records we try per unlock. Each costs one PBKDF2 run, so a
-/// hostile keybag must not be able to demand thousands; real volumes have
-/// one per user plus a recovery key.
-const MAX_UNLOCK_RECORDS: usize = 32;
+/// Most password unlock records a volume may have. Each costs one PBKDF2
+/// run, so a hostile keybag must not be able to demand many; real volumes
+/// have one per user plus a recovery key. The total work is also capped by
+/// [`MAX_PBKDF2_ITERATIONS_PER_UNLOCK`].
+const MAX_UNLOCK_RECORDS: usize = 8;
+// Real volumes fit the budget: every allowed record at the fixture's count
+// (564,174), or one record at the per-record maximum.
+const _: () = assert!(
+    MAX_UNLOCK_RECORDS as u64 * 564_174 <= MAX_PBKDF2_ITERATIONS_PER_UNLOCK
+        && MAX_PBKDF2_ITERATIONS <= MAX_PBKDF2_ITERATIONS_PER_UNLOCK
+);
 /// `kb_locker_t` header (version, nkeys, nbytes, padding) after `obj_phys_t`.
 const LOCKER_ENTRIES: usize = 48;
 /// `keybag_entry_t` header: uuid, tag, keylen, padding.
@@ -182,27 +190,88 @@ fn blob_body(blob: &[u8]) -> Result<Tlv<'_>> {
     Tlv::parse(fields.get(0xa3)?)
 }
 
+/// The parts of a password unlock record (a wrapped KEK) that PBKDF2 needs.
+struct KekRecord<'a> {
+    wrapped: &'a [u8],
+    salt: &'a [u8],
+    iterations: u64,
+}
+
+impl<'a> KekRecord<'a> {
+    /// Parse and bound-check one unlock record. No PBKDF2 work.
+    fn parse(record: &'a [u8]) -> Result<Self> {
+        let body = blob_body(record)?;
+        let wrapped = body.get(0x83)?;
+        let salt = body.get(0x85)?;
+        let iterations = body.uint(0x84)?;
+        if iterations == 0 || iterations > MAX_PBKDF2_ITERATIONS {
+            return Err(corrupt(format!(
+                "unlock record asks for {iterations} PBKDF2 iterations"
+            )));
+        }
+        if salt.is_empty() || salt.len() > 64 || wrapped.len() != 40 {
+            return Err(Error::Unsupported(format!(
+                "unlock record with a {}-byte salt and a {}-byte wrapped key",
+                salt.len(),
+                wrapped.len()
+            )));
+        }
+        Ok(Self {
+            wrapped,
+            salt,
+            iterations,
+        })
+    }
+
+    /// Run PBKDF2 and try to unwrap the KEK with `password`.
+    /// `None` means the password does not open this record.
+    fn unwrap(&self, password: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+        let derived = derive_password_key(password.as_bytes(), self.salt, self.iterations as u32);
+        unwrap_key(&derived[..], self.wrapped)
+    }
+}
+
 /// Try to unwrap the KEK of one unlock record with `password`.
 /// `Ok(None)` means the password does not open this record.
+#[cfg(test)]
 fn unwrap_kek(record: &[u8], password: &str) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
-    let body = blob_body(record)?;
-    let wrapped = body.get(0x83)?;
-    let salt = body.get(0x85)?;
-    let iterations = body.uint(0x84)?;
-    if iterations == 0 || iterations > MAX_PBKDF2_ITERATIONS {
-        return Err(corrupt(format!(
-            "unlock record asks for {iterations} PBKDF2 iterations"
-        )));
-    }
-    if salt.is_empty() || salt.len() > 64 || wrapped.len() != 40 {
+    Ok(KekRecord::parse(record)?.unwrap(password))
+}
+
+/// Try `password` on the volume's unlock records and return the first KEK
+/// it unwraps. The number of records and the PBKDF2 iterations they ask
+/// for in total are checked before any key derivation runs.
+fn unlock_records(records: &[&[u8]], password: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+    if records.len() > MAX_UNLOCK_RECORDS {
         return Err(Error::Unsupported(format!(
-            "unlock record with a {}-byte salt and a {}-byte wrapped key",
-            salt.len(),
-            wrapped.len()
+            "volume with {} password unlock records (at most {MAX_UNLOCK_RECORDS} are supported)",
+            records.len()
         )));
     }
-    let derived = derive_password_key(password.as_bytes(), salt, iterations as u32);
-    Ok(unwrap_key(&derived[..], wrapped))
+    let parsed: Vec<Result<KekRecord<'_>>> = records.iter().map(|r| KekRecord::parse(r)).collect();
+    let total: u64 = parsed.iter().flatten().map(|r| r.iterations).sum();
+    if total > MAX_PBKDF2_ITERATIONS_PER_UNLOCK {
+        return Err(Error::Unsupported(format!(
+            "the volume's unlock records ask for {total} PBKDF2 iterations in total \
+             (at most {MAX_PBKDF2_ITERATIONS_PER_UNLOCK} are supported)"
+        )));
+    }
+    let mut tried = false;
+    let mut last_err = None;
+    for rec in parsed {
+        match rec {
+            Ok(rec) => match rec.unwrap(password) {
+                Some(kek) => return Ok(kek),
+                None => tried = true,
+            },
+            Err(e) => last_err = Some(e),
+        }
+    }
+    match (tried, last_err) {
+        (true, _) => Err(wrong_password()),
+        (false, Some(e)) => Err(e),
+        (false, None) => Err(corrupt("volume keybag has no password unlock records")),
+    }
 }
 
 /// Unwrap the VEK of a volume with `password` and return its XTS key.
@@ -223,33 +292,19 @@ pub(crate) fn unlock(
         )));
     }
 
-    let mut tried = false;
-    let mut last_err = None;
-    for rec in bags
+    let records: Vec<&[u8]> = bags
         .volume
         .0
         .iter()
         .filter(|e| e.tag == KB_TAG_VOLUME_UNLOCK_RECORDS)
-        .take(MAX_UNLOCK_RECORDS)
-    {
-        match unwrap_kek(&rec.data, password) {
-            Ok(Some(kek)) => {
-                let vek = unwrap_key(&kek[..], wrapped_vek).ok_or_else(|| {
-                    corrupt("the unlocked key-encryption key does not unwrap the volume key")
-                })?;
-                let mut key = zeroize::Zeroizing::new([0u8; 32]);
-                key.copy_from_slice(&vek[..]);
-                return Ok(XtsKey::new(&key));
-            }
-            Ok(None) => tried = true,
-            Err(e) => last_err = Some(e),
-        }
-    }
-    match (tried, last_err) {
-        (true, _) => Err(wrong_password()),
-        (false, Some(e)) => Err(e),
-        (false, None) => Err(corrupt("volume keybag has no password unlock records")),
-    }
+        .map(|e| e.data.as_slice())
+        .collect();
+    let kek = unlock_records(&records, password)?;
+    let vek = unwrap_key(&kek[..], wrapped_vek)
+        .ok_or_else(|| corrupt("the unlocked key-encryption key does not unwrap the volume key"))?;
+    let mut key = zeroize::Zeroizing::new([0u8; 32]);
+    key.copy_from_slice(&vek[..]);
+    Ok(XtsKey::new(&key))
 }
 
 /// The password hint stored in the volume keybag, if any.
@@ -351,6 +406,50 @@ mod tests {
         assert!(matches!(unwrap_kek(&r, "x"), Ok(None)));
         // Truncated blob.
         assert!(unwrap_kek(&r[..r.len() - 3], "x").is_err());
+    }
+
+    /// Minimal big-endian encoding of `n` for the iterations field.
+    fn be_uint(n: u64) -> Vec<u8> {
+        let b = n.to_be_bytes();
+        let skip = b.iter().take_while(|&&x| x == 0).count().min(7);
+        b[skip..].to_vec()
+    }
+
+    /// Time-boxed: every refusal below happens before any PBKDF2 work (a
+    /// single 10-million-iteration run takes many seconds in a debug build).
+    fn refused_quickly(records: &[&[u8]], what: &str) {
+        let t = std::time::Instant::now();
+        match unlock_records(records, "x") {
+            Err(Error::Unsupported(m)) => assert!(m.contains(what), "{m}"),
+            Err(e) => panic!("{e}"),
+            Ok(_) => panic!("unlocked"),
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn pbkdf2_work_per_unlock_is_capped() {
+        // Three records at the per-record maximum: 30 million in total.
+        let big = record(&be_uint(MAX_PBKDF2_ITERATIONS), 40);
+        refused_quickly(&[big.as_slice(); 3], "30000000 PBKDF2 iterations in total");
+        // Absurd totals made of many mid-sized records.
+        let mid = record(&be_uint(3_000_000), 40);
+        refused_quickly(&[mid.as_slice(); 8], "24000000 PBKDF2 iterations in total");
+        // More records than supported.
+        let small = record(&[0x01], 40);
+        refused_quickly(
+            &[small.as_slice(); MAX_UNLOCK_RECORDS + 1],
+            "9 password unlock records",
+        );
+
+        // Corrupt records do not count; cheap ones that fit still run and
+        // report a wrong password.
+        let bad = record(&[0x01, 0x00, 0x00, 0x00, 0x00], 40);
+        let mut recs: Vec<&[u8]> = vec![&bad; 3];
+        recs.extend([&small[..]; 5]);
+        assert!(crate::is_wrong_password(
+            &unlock_records(&recs, "x").err().unwrap()
+        ));
     }
 
     #[test]

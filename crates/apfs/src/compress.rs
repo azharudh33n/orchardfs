@@ -3,16 +3,15 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use orchardfs_decmpfs::{Decmpfs, ReadAt};
+use orchardfs_decmpfs::{ChunkCache, Decmpfs, ReadAt};
 use orchardfs_vfs::{Error, Result};
 
 use crate::bytes::corrupt;
 use crate::records::{Inode, XattrData};
 use crate::volume::{ApfsVolume, DECMPFS_EA_NAME, RESOURCE_FORK_EA_NAME};
 
-/// Parsed files and decoded chunks kept per volume before the cache is cleared.
+/// Parsed files kept per volume before the cache is cleared.
 const FILE_CACHE_LIMIT: usize = 64;
-const CHUNK_CACHE_LIMIT: usize = 32;
 
 /// The part of the decmpfs header the volume needs for metadata.
 #[derive(Debug, Clone, Copy)]
@@ -28,9 +27,6 @@ impl Header {
     }
 }
 
-/// Decoded chunks keyed by `(inode, chunk index)`.
-type ChunkMap = HashMap<(u64, u64), Arc<Vec<u8>>>;
-
 struct OpenFile {
     dec: Decmpfs,
     fork: Option<XattrData>,
@@ -39,7 +35,16 @@ struct OpenFile {
 #[derive(Default)]
 pub(crate) struct Cache {
     files: Mutex<HashMap<u64, Arc<OpenFile>>>,
-    chunks: Mutex<ChunkMap>,
+    /// Decoded chunks keyed by `(inode, chunk index)`, inline payloads
+    /// included, bounded by total size.
+    chunks: ChunkCache,
+}
+
+#[cfg(test)]
+impl Cache {
+    pub fn chunks(&self) -> &ChunkCache {
+        &self.chunks
+    }
 }
 
 /// The resource fork of a compressed file as a random-access source.
@@ -102,27 +107,11 @@ fn open_file(vol: &ApfsVolume, ino: &Inode) -> Result<Arc<OpenFile>> {
 }
 
 fn chunk(vol: &ApfsVolume, id: u64, f: &OpenFile, index: u64) -> Result<Arc<Vec<u8>>> {
-    let cache = &vol.decmpfs_cache;
-    if let Some(c) = cache
-        .chunks
-        .lock()
-        .ok()
-        .and_then(|m| m.get(&(id, index)).cloned())
-    {
-        return Ok(c);
-    }
-    let reader = f.fork.as_ref().map(|data| Fork { vol, data });
-    let data = Arc::new(
+    vol.decmpfs_cache.chunks.get_or_decode((id, index), || {
+        let reader = f.fork.as_ref().map(|data| Fork { vol, data });
         f.dec
-            .decode_chunk(index, reader.as_ref().map(|r| r as &dyn ReadAt))?,
-    );
-    if let Ok(mut m) = cache.chunks.lock() {
-        if m.len() >= CHUNK_CACHE_LIMIT {
-            m.clear();
-        }
-        m.insert((id, index), data.clone());
-    }
-    Ok(data)
+            .decode_chunk(index, reader.as_ref().map(|r| r as &dyn ReadAt))
+    })
 }
 
 /// Read decompressed bytes of a compressed file.

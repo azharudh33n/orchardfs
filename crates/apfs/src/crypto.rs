@@ -23,9 +23,15 @@ use crate::bytes::corrupt;
 /// Size of an AES-XTS data unit in APFS.
 pub(crate) const XTS_UNIT: usize = 512;
 
-/// Highest PBKDF2 iteration count we run. Real keybags use well under a
-/// million; a larger value is treated as hostile input (CPU exhaustion).
+/// Highest PBKDF2 iteration count we run for one unlock record. macOS
+/// calibrates the count to the Mac that made the volume: real keybags use a
+/// few hundred thousand to a few million (the test fixture: 564,174). A
+/// larger value is treated as hostile input (CPU exhaustion).
 pub(crate) const MAX_PBKDF2_ITERATIONS: u64 = 10_000_000;
+/// Highest total PBKDF2 iteration count of one unlock attempt, summed over
+/// every unlock record of the volume. Checked before any PBKDF2 work, so a
+/// hostile keybag cannot make one `Unlock` take more than a few seconds.
+pub(crate) const MAX_PBKDF2_ITERATIONS_PER_UNLOCK: u64 = 20_000_000;
 
 /// An AES-XTS-128 key: two AES-128 keys (key 1 encrypts data, key 2 the tweak).
 pub(crate) struct XtsKey(Xts128<Aes128>);

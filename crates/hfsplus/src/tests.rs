@@ -502,6 +502,42 @@ fn extended_attributes_resource_fork_and_finder_info() {
 }
 
 #[test]
+fn inline_compressed_payload_is_decoded_once() {
+    // A 1 MiB inline zlib payload (one chunk, larger than the old 256 KiB
+    // cache limit): each small read used to decode the whole file again.
+    let data = pattern(1 << 20, 9);
+    let mut x = decmpfs_header(3, data.len() as u64);
+    x.extend_from_slice(&zlib(&data));
+    let mut b = Builder::new("Bomb", false, false);
+    b.file_rec(
+        2,
+        16,
+        "bomb",
+        &FileRec {
+            owner_flags: 0x20,
+            ..Default::default()
+        },
+    );
+    b.xattr_fork(16, "com.apple.decmpfs", &x);
+    let img = b.finish();
+    let fs = open(&img.image).unwrap();
+    let id = path(&fs, "bomb");
+    assert_eq!(fs.metadata(id).unwrap().size, data.len() as u64);
+    assert!(fs.chunks.is_empty());
+    let mut buf = [0u8; 4096];
+    assert_eq!(fs.read(id, 0, &mut buf).unwrap(), 4096);
+    assert_eq!(fs.chunks.len(), 1, "inline payload cached");
+    let cached = fs.chunks.get((id, 0)).unwrap();
+    assert_eq!(buf[..], data[..4096]);
+    // Later reads anywhere in the file are served from the same decode.
+    assert_eq!(fs.read(id, 700_000, &mut buf).unwrap(), 4096);
+    assert_eq!(buf[..], data[700_000..704_096]);
+    assert!(Arc::ptr_eq(&cached, &fs.chunks.get((id, 0)).unwrap()));
+    assert_eq!(fs.chunks.len(), 1);
+    assert!(fs.chunks.bytes() <= orchardfs_decmpfs::ChunkCache::DEFAULT_BYTES);
+}
+
+#[test]
 fn compressed_files_decode() {
     let img = standard(false, false, false, false);
     let fs = open(&img.image).unwrap();

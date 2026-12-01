@@ -1,5 +1,6 @@
 //! `orchard`: list, browse, copy from and mount Mac disks and disk images.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -451,25 +452,78 @@ fn cp(fs: &Arc<dyn Filesystem>, path: &str, dest: &Path, recursive: bool) -> Res
         dest.to_path_buf()
     };
     let mut count = 0u64;
-    copy_node(&**fs, &e, &target, &mut count)?;
+    copy_node(&**fs, &e, &target, &mut count, &mut WalkGuard::default())?;
     eprintln!("copied {count} file(s) to {}", target.display());
     Ok(())
 }
 
+/// Deepest directory level that `tree` and `cp -r` descend to.
+const MAX_DEPTH: usize = 256;
+
+/// Guard for recursive walks over an untrusted volume. A directory that
+/// contains itself (an HFS+ directory hard link to an ancestor, a hostile
+/// APFS directory record) would recurse forever, and directories linked
+/// many times could make the walk exponential. Each directory is entered
+/// at most once per walk, and no deeper than [`MAX_DEPTH`]; skipped
+/// directories are reported on standard error.
+#[derive(Default)]
+struct WalkGuard {
+    /// Directories entered so far (on the current path or earlier).
+    visited: HashSet<NodeId>,
+    depth: usize,
+}
+
+impl WalkGuard {
+    /// Whether to enter directory `id` (shown as `name`). Call
+    /// [`WalkGuard::leave`] after a `true`.
+    fn enter(&mut self, id: NodeId, name: &str) -> bool {
+        if self.depth >= MAX_DEPTH {
+            eprintln!(
+                "orchard: warning: skipped {}: more than {MAX_DEPTH} directory levels",
+                display(name)
+            );
+            return false;
+        }
+        if !self.visited.insert(id) {
+            eprintln!(
+                "orchard: warning: skipped {}: directory already visited (directory cycle or hard link)",
+                display(name)
+            );
+            return false;
+        }
+        self.depth += 1;
+        true
+    }
+
+    fn leave(&mut self) {
+        self.depth -= 1;
+    }
+}
+
 /// Copy one entry. Symlinks become small files holding the link target,
 /// as on a mounted volume; device nodes, FIFOs and sockets are skipped.
-fn copy_node(fs: &dyn Filesystem, e: &DirEntry, target: &Path, count: &mut u64) -> Result<()> {
+fn copy_node(
+    fs: &dyn Filesystem,
+    e: &DirEntry,
+    target: &Path,
+    count: &mut u64,
+    guard: &mut WalkGuard,
+) -> Result<()> {
     let err = |x: io::Error| format!("{}: {x}", target.display());
     match e.kind {
         FileKind::Directory => {
+            if !guard.enter(e.id, &e.name) {
+                return Ok(());
+            }
             fs::create_dir_all(target).map_err(err)?;
             for child in fs
                 .read_dir(e.id)
                 .map_err(|x| format!("{}: {x}", display(&e.name)))?
             {
                 let t = target.join(orchardfs_winmount::names::to_windows(&child.name));
-                copy_node(fs, &child, &t, count)?;
+                copy_node(fs, &child, &t, count, guard)?;
             }
+            guard.leave();
         }
         FileKind::File => {
             let mut w = BufWriter::new(File::create(target).map_err(err)?);
@@ -495,18 +549,28 @@ fn tree(fs: &Arc<dyn Filesystem>, path: &str) -> Result<()> {
     let mut out = BufWriter::new(out.lock());
     writeln!(out, "{path}").map_err(|e| e.to_string())?;
     let (mut dirs, mut files) = (0u64, 0u64);
-    tree_dir(&**fs, start.id, "", &mut out, &mut dirs, &mut files)?;
+    let mut guard = WalkGuard::default();
+    guard.enter(start.id, path);
+    tree_dir(
+        &**fs,
+        start.id,
+        "",
+        &mut out,
+        &mut (&mut dirs, &mut files),
+        &mut guard,
+    )?;
     writeln!(out, "\n{dirs} directories, {files} files").map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())
 }
 
+/// Print the entries of `dir`; `counts` is (directories, files).
 fn tree_dir(
     fs: &dyn Filesystem,
     dir: NodeId,
     prefix: &str,
     out: &mut dyn Write,
-    dirs: &mut u64,
-    files: &mut u64,
+    counts: &mut (&mut u64, &mut u64),
+    guard: &mut WalkGuard,
 ) -> Result<()> {
     let mut entries = fs.read_dir(dir).map_err(|e| e.to_string())?;
     entries.sort_by_cached_key(|e| display(&e.name).to_lowercase());
@@ -527,11 +591,14 @@ fn tree_dir(
         )
         .map_err(|e| e.to_string())?;
         if e.kind == FileKind::Directory {
-            *dirs += 1;
-            let next = format!("{prefix}{}", if last { "    " } else { "|   " });
-            tree_dir(fs, e.id, &next, out, dirs, files)?;
+            *counts.0 += 1;
+            if guard.enter(e.id, &e.name) {
+                let next = format!("{prefix}{}", if last { "    " } else { "|   " });
+                tree_dir(fs, e.id, &next, out, counts, guard)?;
+                guard.leave();
+            }
         } else {
-            *files += 1;
+            *counts.1 += 1;
         }
     }
     Ok(())
@@ -595,5 +662,118 @@ mod tests {
             }
         ));
         assert!(Cli::try_parse_from(["orchard", "cp", "x.img", "/a"]).is_err());
+    }
+
+    /// Synthetic volume of directories only: node -> children (name, id).
+    struct Dirs(std::collections::HashMap<NodeId, Vec<(&'static str, NodeId)>>);
+
+    impl Filesystem for Dirs {
+        fn volume_info(&self) -> orchardfs_vfs::VolumeInfo {
+            orchardfs_vfs::VolumeInfo {
+                fs_type: orchardfs_vfs::FsType::HfsPlus,
+                label: "Cycle".into(),
+                uuid: None,
+                total_bytes: 0,
+                free_bytes: 0,
+                block_size: 4096,
+                case_sensitive: false,
+            }
+        }
+        fn root(&self) -> NodeId {
+            1
+        }
+        fn lookup(&self, parent: NodeId, name: &str) -> orchardfs_vfs::Result<Option<DirEntry>> {
+            Ok(self.read_dir(parent)?.into_iter().find(|e| e.name == name))
+        }
+        fn read_dir(&self, dir: NodeId) -> orchardfs_vfs::Result<Vec<DirEntry>> {
+            let kids = self.0.get(&dir).ok_or(orchardfs_vfs::Error::NotFound)?;
+            Ok(kids
+                .iter()
+                .map(|&(name, id)| DirEntry {
+                    name: name.into(),
+                    id,
+                    kind: FileKind::Directory,
+                })
+                .collect())
+        }
+        fn metadata(&self, _: NodeId) -> orchardfs_vfs::Result<orchardfs_vfs::Metadata> {
+            Err(orchardfs_vfs::Error::NotFound)
+        }
+        fn read(&self, _: NodeId, _: u64, _: &mut [u8]) -> orchardfs_vfs::Result<usize> {
+            Err(orchardfs_vfs::Error::IsADirectory)
+        }
+        fn read_link(&self, _: NodeId) -> orchardfs_vfs::Result<String> {
+            Err(orchardfs_vfs::Error::NotFound)
+        }
+        fn list_xattrs(&self, _: NodeId) -> orchardfs_vfs::Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+        fn get_xattr(&self, _: NodeId, _: &str) -> orchardfs_vfs::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    /// `/a/loop` is the root again and `/a/b/up` is `/a`: two cycles.
+    fn cyclic() -> Dirs {
+        Dirs(
+            [
+                (1, vec![("a", 2)]),
+                (2, vec![("b", 3), ("loop", 1)]),
+                (3, vec![("up", 2), ("c", 4)]),
+                (4, vec![]),
+            ]
+            .into(),
+        )
+    }
+
+    fn tree_text(fs: &dyn Filesystem) -> (String, u64) {
+        let mut out = Vec::new();
+        let (mut dirs, mut files) = (0, 0);
+        let mut guard = WalkGuard::default();
+        guard.enter(fs.root(), "/");
+        tree_dir(
+            fs,
+            fs.root(),
+            "",
+            &mut out,
+            &mut (&mut dirs, &mut files),
+            &mut guard,
+        )
+        .unwrap();
+        (String::from_utf8(out).unwrap(), dirs)
+    }
+
+    #[test]
+    fn tree_stops_at_directory_cycles() {
+        let (text, dirs) = tree_text(&cyclic());
+        // Every entry is listed once; the cycles are not followed.
+        assert_eq!(text.lines().count(), 5, "{text}");
+        assert_eq!(dirs, 5);
+        assert!(text.contains("loop") && text.contains("up") && text.contains("c"));
+    }
+
+    #[test]
+    fn tree_depth_is_bounded() {
+        // A chain of 10,000 nested directories (as a hostile volume can
+        // describe without any cycle): no stack overflow, cut at MAX_DEPTH.
+        let n: NodeId = 10_000;
+        let fs = Dirs((1..=n).map(|i| (i, vec![("d", i + 1)])).collect());
+        let (text, _) = tree_text(&fs);
+        assert_eq!(text.lines().count(), MAX_DEPTH);
+    }
+
+    #[test]
+    fn cp_stops_at_directory_cycles() {
+        let fs: Arc<dyn Filesystem> = Arc::new(cyclic());
+        let dest = std::env::temp_dir().join(format!("orchard-cp-cycle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dest);
+        fs::create_dir_all(&dest).unwrap();
+        cp(&fs, "/", &dest, true).unwrap();
+        let root = dest.join("Cycle");
+        assert!(root.join("a").join("b").join("c").is_dir());
+        // The cycle entries are skipped, not copied as endless trees.
+        assert!(!root.join("a").join("loop").exists());
+        assert!(!root.join("a").join("b").join("up").exists());
+        fs::remove_dir_all(&dest).unwrap();
     }
 }

@@ -253,3 +253,59 @@ fn fuzzish_random_bytes_never_panic() {
         }
     }
 }
+
+#[test]
+fn chunk_cache_is_bounded_by_bytes_and_evicts_lru() {
+    let chunk = |n: usize| Arc::new(vec![0u8; n]);
+    let per = 1000 + CACHE_ENTRY_OVERHEAD;
+    let cache = ChunkCache::new(3 * per);
+    cache.insert((1, 0), chunk(1000));
+    cache.insert((1, 1), chunk(1000));
+    cache.insert((2, 0), chunk(1000));
+    assert_eq!((cache.len(), cache.bytes()), (3, 3 * per));
+    // Touch (1, 0): (1, 1) is now the least recently used.
+    assert!(cache.get((1, 0)).is_some());
+    cache.insert((3, 0), chunk(1000));
+    assert!(cache.get((1, 1)).is_none());
+    assert!(cache.get((1, 0)).is_some() && cache.get((3, 0)).is_some());
+    assert_eq!(cache.bytes(), 3 * per);
+    // A big chunk evicts as many as needed.
+    cache.insert((4, 0), chunk(2500));
+    assert_eq!(cache.len(), 1);
+    assert!(cache.bytes() <= 3 * per);
+    // Replacing a key keeps the accounting right.
+    cache.insert((4, 0), chunk(10));
+    assert_eq!(cache.bytes(), 10 + CACHE_ENTRY_OVERHEAD);
+    // A chunk larger than the budget is not cached (and evicts nothing).
+    cache.insert((5, 0), chunk(10));
+    cache.insert((6, 0), chunk(4 * per));
+    assert!(cache.get((6, 0)).is_none());
+    assert_eq!(cache.len(), 2);
+}
+
+#[test]
+fn chunk_cache_decodes_inline_payload_once() {
+    // 64 MiB of zeros compress to about 64 KiB: the inline worst case.
+    let size = 64u64 << 20;
+    let mut xattr = header(3, size);
+    xattr.extend_from_slice(&zlib(&vec![0u8; size as usize]));
+    let d = Decmpfs::new(&xattr, None).unwrap();
+    assert_eq!(d.chunk_count(), 1);
+    let cache = ChunkCache::new(80 << 20);
+    let decodes = std::cell::Cell::new(0);
+    for _ in 0..3 {
+        let c = cache
+            .get_or_decode((7, 0), || {
+                decodes.set(decodes.get() + 1);
+                d.decode_chunk(0, None)
+            })
+            .unwrap();
+        assert_eq!(c.len() as u64, size);
+    }
+    assert_eq!(decodes.get(), 1);
+    // Errors are not cached.
+    assert!(cache
+        .get_or_decode((8, 0), || Err(Error::Corrupt("x".into())))
+        .is_err());
+    assert!(cache.get((8, 0)).is_none());
+}

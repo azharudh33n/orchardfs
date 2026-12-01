@@ -24,8 +24,13 @@ const NX_INCOMPAT_FUSION: u64 = 0x100;
 const CHECKPOINT_MAP_LAST: u32 = 0x1;
 const MIN_BLOCK_SIZE: u32 = 4096;
 const MAX_BLOCK_SIZE: u32 = 65536;
-/// Upper bound on the checkpoint descriptor area we are willing to scan.
-const MAX_DESC_BLOCKS: u64 = 1 << 16;
+/// Largest checkpoint descriptor area we scan, in bytes. macOS makes areas
+/// of a few hundred blocks at most; 32 MiB is 8,192 blocks of 4 KiB.
+const MAX_DESC_AREA_BYTES: u64 = 32 << 20;
+/// Most bytes read while choosing a checkpoint: the descriptor scan plus the
+/// mapping blocks of every candidate tried. Bounds the I/O and CPU a hostile
+/// descriptor area (many candidates with long, almost valid ranges) can cost.
+const MAX_CHECKPOINT_READ_BYTES: u64 = 64 << 20;
 
 pub(crate) const APFS_FS_UNENCRYPTED: u64 = 0x1;
 pub(crate) const APFS_FS_ONEKEY: u64 = 0x8;
@@ -520,41 +525,96 @@ fn summary(index: usize, sb: &ApfsSuperblock, store: &Store) -> VolumeSummary {
     }
 }
 
+/// Read budget for checkpoint selection.
+struct ReadBudget {
+    left: u64,
+    exhausted: bool,
+}
+
+impl ReadBudget {
+    fn charge(&mut self, bytes: u64) -> Result<()> {
+        match self.left.checked_sub(bytes) {
+            Some(left) => {
+                self.left = left;
+                Ok(())
+            }
+            None => {
+                self.exhausted = true;
+                Err(corrupt(format!(
+                    "checkpoint selection would read more than {} MiB",
+                    MAX_CHECKPOINT_READ_BYTES >> 20
+                )))
+            }
+        }
+    }
+}
+
+/// The checkpoint descriptor area of a container.
+struct DescArea<'a> {
+    store: &'a Store,
+    base: u64,
+    blocks: u64,
+}
+
+impl DescArea<'_> {
+    /// Block `i` of the area, if it can be read and its checksum is valid.
+    fn block(&self, i: u64, budget: &mut ReadBudget) -> Result<Option<Vec<u8>>> {
+        budget.charge(self.store.bs())?;
+        Ok(self
+            .base
+            .checked_add(i)
+            .and_then(|addr| self.store.read_blocks(addr, 1).ok())
+            .filter(|b| checksum_ok(b)))
+    }
+}
+
 /// Scan the checkpoint descriptor area and return the newest superblock
 /// whose checkpoint is complete and valid, with its checkpoint mappings.
+///
+/// Only `(xid, position)` of each superblock candidate is kept during the
+/// scan; the candidate and its mapping blocks are read again when it is
+/// validated, so memory does not grow with the size of the area.
 fn find_checkpoint(
     store: &Arc<Store>,
     sb0: &NxSuperblock,
 ) -> Result<(NxSuperblock, Vec<CheckpointMapping>)> {
     let n = u64::from(sb0.desc_blocks & 0x7fff_ffff);
-    if n == 0 || n > MAX_DESC_BLOCKS {
+    if n == 0 || n.saturating_mul(store.bs()) > MAX_DESC_AREA_BYTES {
         return Err(corrupt(format!(
             "checkpoint descriptor area has {n} blocks"
         )));
     }
-    let mut blocks: Vec<Option<Vec<u8>>> = Vec::with_capacity(n as usize);
-    let mut candidates = Vec::new();
+    let area = DescArea {
+        store,
+        base: sb0.desc_base,
+        blocks: n,
+    };
+    let mut budget = ReadBudget {
+        left: MAX_CHECKPOINT_READ_BYTES,
+        exhausted: false,
+    };
+    let mut candidates: Vec<(u64, u64)> = Vec::new();
     for i in 0..n {
-        let block = sb0
-            .desc_base
-            .checked_add(i)
-            .and_then(|addr| store.read_blocks(addr, 1).ok())
-            .filter(|b| checksum_ok(b));
-        if let Some(b) = &block {
-            let h = ObjHeader::parse(b)?;
-            if h.obj_type() == OBJECT_TYPE_NX_SUPERBLOCK {
-                if let Ok(sb) = NxSuperblock::parse(b) {
-                    candidates.push((i, sb));
-                }
+        if let Some(b) = area.block(i, &mut budget)? {
+            let h = ObjHeader::parse(&b)?;
+            if h.obj_type() == OBJECT_TYPE_NX_SUPERBLOCK && NxSuperblock::parse(&b).is_ok() {
+                candidates.push((h.xid, i));
             }
         }
-        blocks.push(block);
     }
-    candidates.sort_by_key(|c| std::cmp::Reverse(c.1.xid));
+    candidates.sort_by_key(|&(xid, _)| std::cmp::Reverse(xid));
     let mut last_err = corrupt("no valid checkpoint superblock in the descriptor area");
-    for (pos, sb) in candidates {
-        match validate_checkpoint(store, &blocks, pos, &sb, sb0.block_size) {
+    for (xid, pos) in candidates {
+        let sb = match area.block(pos, &mut budget)? {
+            Some(b) => match NxSuperblock::parse(&b) {
+                Ok(sb) if sb.xid == xid => sb,
+                _ => continue,
+            },
+            None => continue,
+        };
+        match validate_checkpoint(store, &area, pos, &sb, sb0.block_size, &mut budget) {
             Ok(maps) => return Ok((sb, maps)),
+            Err(e) if budget.exhausted => return Err(e),
             Err(e) => last_err = e,
         }
     }
@@ -563,12 +623,13 @@ fn find_checkpoint(
 
 fn validate_checkpoint(
     store: &Arc<Store>,
-    blocks: &[Option<Vec<u8>>],
+    area: &DescArea<'_>,
     pos: u64,
     sb: &NxSuperblock,
     block_size: u32,
+    budget: &mut ReadBudget,
 ) -> Result<Vec<CheckpointMapping>> {
-    let n = blocks.len() as u64;
+    let n = area.blocks;
     if sb.block_size != block_size {
         return Err(corrupt(
             "checkpoint superblock block size differs from block 0",
@@ -584,32 +645,31 @@ fn validate_checkpoint(
     }
     let mut maps = Vec::new();
     for j in 0..len - 1 {
-        let idx = ((start + j) % n) as usize;
-        let b = blocks.get(idx).and_then(|b| b.as_deref()).ok_or_else(|| {
+        let b = area.block((start + j) % n, budget)?.ok_or_else(|| {
             corrupt(format!(
                 "checkpoint xid {} has an unreadable mapping block",
                 sb.xid
             ))
         })?;
-        let h = ObjHeader::parse(b)?;
+        let h = ObjHeader::parse(&b)?;
         if h.obj_type() != OBJECT_TYPE_CHECKPOINT_MAP || h.xid != sb.xid {
             return Err(corrupt(format!(
                 "checkpoint xid {} has a foreign block in its range",
                 sb.xid
             )));
         }
-        let flags = u32_at(b, 32)?;
-        let count = u32_at(b, 36)? as usize;
+        let flags = u32_at(&b, 32)?;
+        let count = u32_at(&b, 36)? as usize;
         if count.saturating_mul(40).saturating_add(40) > b.len() {
             return Err(corrupt("checkpoint map count exceeds its block"));
         }
         for k in 0..count {
             let e = 40 + 40 * k;
             maps.push(CheckpointMapping {
-                obj_type: u32_at(b, e)?,
-                size: u32_at(b, e + 8)?,
-                oid: u64_at(b, e + 24)?,
-                paddr: u64_at(b, e + 32)?,
+                obj_type: u32_at(&b, e)?,
+                size: u32_at(&b, e + 8)?,
+                oid: u64_at(&b, e + 24)?,
+                paddr: u64_at(&b, e + 32)?,
             });
         }
         if j == len - 2 && flags & CHECKPOINT_MAP_LAST == 0 {
@@ -620,6 +680,121 @@ fn validate_checkpoint(
         }
     }
     // The container object map must be readable for the checkpoint to be usable.
+    budget.charge(store.bs())?;
     store.read_object(sb.omap_oid, Some(sb.omap_oid), None)?;
     Ok(maps)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::io;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+    use crate::object::{seal, OBJ_PHYSICAL};
+    use crate::testimg::header;
+
+    const BS: usize = 4096;
+
+    /// Sparse device of `blocks` blocks: zeros except for stored blocks.
+    /// Counts the bytes read.
+    struct Sparse {
+        blocks: u64,
+        data: HashMap<u64, Vec<u8>>,
+        read: AtomicU64,
+    }
+
+    impl BlockDevice for Sparse {
+        fn size(&self) -> u64 {
+            self.blocks * BS as u64
+        }
+        fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            if offset + buf.len() as u64 > self.size() {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            self.read.fetch_add(buf.len() as u64, Ordering::Relaxed);
+            for (i, chunk) in buf.chunks_mut(BS).enumerate() {
+                let block = offset / BS as u64 + i as u64;
+                match self.data.get(&block) {
+                    Some(d) => chunk.copy_from_slice(&d[..chunk.len()]),
+                    None => chunk.fill(0),
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// A container superblock with a descriptor area of `desc_blocks` blocks
+    /// at block 1.
+    fn nx(xid: u64, desc_blocks: u32, desc_index: u32, desc_len: u32) -> Vec<u8> {
+        let mut b = vec![0u8; BS];
+        header(&mut b, 1, xid, OBJECT_TYPE_NX_SUPERBLOCK | 0x8000_0000, 0);
+        b[32..36].copy_from_slice(b"NXSB");
+        b[36..40].copy_from_slice(&(BS as u32).to_le_bytes());
+        b[40..48].copy_from_slice(&1_000_000u64.to_le_bytes());
+        b[104..108].copy_from_slice(&desc_blocks.to_le_bytes());
+        b[112..120].copy_from_slice(&1u64.to_le_bytes());
+        b[136..140].copy_from_slice(&desc_index.to_le_bytes());
+        b[140..144].copy_from_slice(&desc_len.to_le_bytes());
+        b[160..168].copy_from_slice(&5u64.to_le_bytes());
+        seal(&mut b);
+        b
+    }
+
+    /// An empty checkpoint-mapping block (not the last one).
+    fn map(xid: u64) -> Vec<u8> {
+        let mut b = vec![0u8; BS];
+        header(&mut b, 9, xid, OBJECT_TYPE_CHECKPOINT_MAP | OBJ_PHYSICAL, 0);
+        seal(&mut b);
+        b
+    }
+
+    fn open(dev: Sparse) -> (Result<Container>, u64) {
+        let dev = Arc::new(dev);
+        let r = Container::open(dev.clone());
+        (r, dev.read.load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn huge_descriptor_area_is_refused_without_scanning_it() {
+        let blocks = 70_000;
+        let dev = Sparse {
+            blocks,
+            data: HashMap::from([(0, nx(9, 60_000, 0, 1))]),
+            read: AtomicU64::new(0),
+        };
+        let (r, read) = open(dev);
+        assert!(matches!(r, Err(Error::Corrupt(ref m)) if m.contains("60000 blocks")));
+        assert!(read <= 4 * BS as u64, "{read} bytes read");
+    }
+
+    #[test]
+    fn checkpoint_selection_reads_are_bounded() {
+        // 1,024 mapping blocks followed by 1,024 superblocks, each claiming a
+        // range that starts at block 0 and runs up to itself. Every candidate
+        // reads all 1,024 mapping blocks before it meets a foreign block:
+        // about 4 GiB of reads without a budget.
+        let n: u32 = 2048;
+        let m: u32 = 1024;
+        let mut data = HashMap::from([(0, nx(9, n, 0, 1))]);
+        for i in 0..n {
+            let b = if i < m { map(9) } else { nx(9, n, 0, i + 1) };
+            data.insert(1 + u64::from(i), b);
+        }
+        let dev = Sparse {
+            blocks: 4096,
+            data,
+            read: AtomicU64::new(0),
+        };
+        let (r, read) = open(dev);
+        assert!(
+            matches!(r, Err(Error::Corrupt(ref m)) if m.contains("more than 64 MiB")),
+            "{r:?}"
+        );
+        assert!(
+            read <= MAX_CHECKPOINT_READ_BYTES + 4 * BS as u64,
+            "{read} bytes read"
+        );
+    }
 }

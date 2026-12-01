@@ -20,7 +20,7 @@ use std::cmp::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use orchardfs_decmpfs::{Decmpfs, ReadAt};
+use orchardfs_decmpfs::{ChunkCache, Decmpfs, ReadAt};
 use orchardfs_vfs::{
     BlockDevice, DirEntry, Error, FileKind, Filesystem, FsType, Metadata, NodeId, Result,
     VolumeInfo,
@@ -68,8 +68,6 @@ const HFS_EPOCH_OFFSET: i64 = 2_082_844_800;
 const MAX_XATTR_SIZE: u64 = 128 << 20;
 const MAX_LINK_SIZE: u64 = 1 << 20;
 const NODE_CACHE: usize = 1024;
-const CHUNK_CACHE: usize = 32;
-const MAX_CACHED_CHUNK: usize = 256 << 10;
 
 const S_IFMT: u16 = 0o170000;
 const S_IFREG: u16 = 0o100000;
@@ -134,9 +132,6 @@ impl ReadAt for ForkSource<'_> {
     }
 }
 
-/// Decoded decmpfs chunks by (CNID, chunk index).
-type ChunkCache = Lru<(u32, u64), Arc<Vec<u8>>>;
-
 /// An open HFS+ or HFSX volume.
 pub struct HfsPlus {
     dev: Arc<dyn BlockDevice>,
@@ -152,7 +147,9 @@ pub struct HfsPlus {
     hidden_root: Vec<u32>,
     warnings: Vec<String>,
     nodes: Mutex<Lru<u32, Arc<Node>>>,
-    chunks: Mutex<ChunkCache>,
+    /// Decoded decmpfs chunks by (CNID, chunk index), inline payloads
+    /// included, bounded by total size.
+    chunks: ChunkCache,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -233,7 +230,7 @@ impl HfsPlus {
             hidden_root: Vec::new(),
             warnings,
             nodes: Mutex::new(Lru::new(NODE_CACHE)),
-            chunks: Mutex::new(Lru::new(CHUNK_CACHE)),
+            chunks: ChunkCache::default(),
         };
         let (_, root_name) = fs
             .thread(ROOT_FOLDER_ID)?
@@ -464,18 +461,9 @@ impl HfsPlus {
             }
             let index = d.chunk_index(pos);
             let (start, _) = d.chunk_range(index);
-            let key = (node.id, index);
-            let cached = lock(&self.chunks).get(&key);
-            let chunk = match cached {
-                Some(c) => c,
-                None => {
-                    let c = Arc::new(d.decode_chunk(index, Some(&rsrc))?);
-                    if c.len() <= MAX_CACHED_CHUNK {
-                        lock(&self.chunks).put(key, c.clone());
-                    }
-                    c
-                }
-            };
+            let chunk = self.chunks.get_or_decode((u64::from(node.id), index), || {
+                d.decode_chunk(index, Some(&rsrc))
+            })?;
             let avail = usize::try_from(pos - start)
                 .ok()
                 .and_then(|w| chunk.get(w..))

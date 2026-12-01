@@ -873,6 +873,13 @@ mod e2e {
         let (zplain, _) = compressed_zlib();
         assert_eq!(fs.metadata(22).unwrap().size, zplain.len() as u64);
         assert_eq!(read_all(&fs, 22), zplain);
+        // The inline payload is decoded once and served from the cache.
+        let cached = fs.decmpfs_cache.chunks().get((22, 0)).unwrap();
+        assert_eq!(read_all(&fs, 22), zplain);
+        assert!(Arc::ptr_eq(
+            &cached,
+            &fs.decmpfs_cache.chunks().get((22, 0)).unwrap()
+        ));
         assert!(fs.list_xattrs(22).unwrap().is_empty());
         let (fplain, _, _) = compressed_fork();
         assert_eq!(fs.metadata(23).unwrap().size, fplain.len() as u64);
