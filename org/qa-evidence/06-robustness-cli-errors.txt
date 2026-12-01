@@ -13,17 +13,17 @@
 ## ls a file :: orchard ls apfs-basic.img /hello.txt
    hello.txt
    -> exit=0 (14 ms)
-## cp dir without -r :: orchard cp apfs-basic.img /data C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\cpnor
+## cp dir without -r :: orchard cp apfs-basic.img /data %USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\cpnor
    orchard: /data: is a directory (use -r)
    -> exit=1 (13 ms)
-## text file as image :: orchard info C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\notmac.img
-   orchard: cannot read C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\notmac.img: unexpected end of file
+## text file as image :: orchard info %USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\notmac.img
+   orchard: cannot read %USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\notmac.img: unexpected end of file
    -> exit=1 (19 ms)
-## all-zero 4 MiB image :: orchard info C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\zero.img
-   orchard: no Mac volumes found on C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\zero.img
+## all-zero 4 MiB image :: orchard info %USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\zero.img
+   orchard: no Mac volumes found on %USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\zero.img
    -> exit=1 (20 ms)
-## empty image :: orchard info C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\empty.img
-   orchard: cannot read C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\empty.img: unexpected end of file
+## empty image :: orchard info %USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\empty.img
+   orchard: cannot read %USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\empty.img: unexpected end of file
    -> exit=1 (13 ms)
 ## bad --volume :: orchard ls apfs-basic.img / --volume 7
    orchard: no volume 7 on apfs-basic.img (it has 1)

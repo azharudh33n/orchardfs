@@ -26,7 +26,7 @@
 2026-12-01T16:35:35.4493625+05:30 done
 
 # console1 service log (scratch data dir)
-2026-12-01T11:04:13.517346Z  INFO orchardfs_service::app: Orchard Service starting version="0.1.0" data_dir=C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\svc2 pipe=\\.\pipe\orchard-service
+2026-12-01T11:04:13.517346Z  INFO orchardfs_service::app: Orchard Service starting version="0.1.0" data_dir=%USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\svc2 pipe=\\.\pipe\orchard-service
 2026-12-01T11:04:13.521706Z  INFO orchardfs_service::core: Mac disk found disk=img0 model=apfs-basic.img volumes=1
 2026-12-01T11:04:13.534672Z  INFO orchardfs_service::core: mounted volume=img0/p1/v0 letter=Z name=ORCHARD
 2026-12-01T11:04:13.537046Z  INFO orchardfs_service::core: Mac disk found disk=img1 model=hfsplus-basic.img volumes=1
@@ -48,5 +48,5 @@
 2026-12-01T11:05:18.234124Z DEBUG orchardfs_service::worker: request request=Unmount { volume_id: "img0/p1/v0" }
 2026-12-01T11:05:18.246950Z  INFO orchardfs_service::core: unmounted volume=img0/p1/v0 letter=Z
 2026-12-01T11:05:18.247927Z DEBUG orchardfs_service::worker: request request=ListDisks
-2026-12-01T11:05:30.441564Z  INFO orchardfs_service::app: Orchard Service starting version="0.1.0" data_dir=C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\svc2 pipe=\\.\pipe\orchard-qa2
+2026-12-01T11:05:30.441564Z  INFO orchardfs_service::app: Orchard Service starting version="0.1.0" data_dir=%USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\svc2 pipe=\\.\pipe\orchard-qa2
 2026-12-01T11:05:30.446875Z DEBUG orchardfs_service::core: removed leftover drive icon letter=X

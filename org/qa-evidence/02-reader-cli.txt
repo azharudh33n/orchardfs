@@ -43,27 +43,27 @@ hfsx-cs.img
 exit=0
 
 ## orchard cp apfs-basic.img / <scratch>\out\apfs-basic -r  ;  python -I compare.py apfs-basic.manifest.json <out>
-copied 663 file(s) to C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\apfs-basic  (exit=0, 0.32 s)
+copied 663 file(s) to %USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\apfs-basic  (exit=0, 0.32 s)
 manifest=apfs-basic entries=677 ok=677 fail=0 extra_on_disk=0
 compare exit=0
 
 ## orchard cp apfs-cs.img / <scratch>\out\apfs-cs -r  ;  python -I compare.py apfs-cs.manifest.json <out>
-copied 663 file(s) to C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\apfs-cs  (exit=0, 0.41 s)
+copied 663 file(s) to %USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\apfs-cs  (exit=0, 0.41 s)
 manifest=apfs-cs entries=677 ok=677 fail=0 extra_on_disk=0
 compare exit=0
 
 ## orchard cp hfsplus-basic.img / <scratch>\out\hfsplus-basic -r  ;  python -I compare.py hfsplus-basic.manifest.json <out>
-copied 662 file(s) to C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\hfsplus-basic  (exit=0, 0.36 s)
+copied 662 file(s) to %USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\hfsplus-basic  (exit=0, 0.36 s)
 manifest=hfsplus-basic entries=676 ok=676 fail=0 extra_on_disk=0
 compare exit=0
 
 ## orchard cp hfsplus-journaled.img / <scratch>\out\hfsplus-journaled -r  ;  python -I compare.py hfsplus-journaled.manifest.json <out>
-copied 662 file(s) to C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\hfsplus-journaled  (exit=0, 0.46 s)
+copied 662 file(s) to %USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\hfsplus-journaled  (exit=0, 0.46 s)
 manifest=hfsplus-journaled entries=676 ok=676 fail=0 extra_on_disk=0
 compare exit=0
 
 ## orchard cp hfsx-cs.img / <scratch>\out\hfsx-cs -r  ;  python -I compare.py hfsx-cs.manifest.json <out>
-copied 662 file(s) to C:\Users\azhar\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\hfsx-cs  (exit=0, 0.28 s)
+copied 662 file(s) to %USERPROFILE%\AppData\Local\Temp\claude\edf067b2634e9728\9b547c9c-837f-4935-aa68-59637cfa96e0\scratchpad\out\hfsx-cs  (exit=0, 0.28 s)
 manifest=hfsx-cs entries=676 ok=676 fail=0 extra_on_disk=0
 compare exit=0
 
