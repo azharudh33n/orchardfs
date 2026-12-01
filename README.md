@@ -1,23 +1,100 @@
+<p align="center">
+  <img src="assets/brand/hero.png" alt="Orchard: Mac drives, at home on Windows." width="100%">
+</p>
+
 # Orchard
 
 **Mac drives, at home on Windows.**
 
-Orchard is a free, open-source app that lets Windows open Mac-formatted disks (APFS and HFS+). Plug in the drive and it appears in File Explorer.
+Orchard is a free, open-source app that lets Windows open Mac-formatted drives. Plug in an APFS or Mac OS Extended (HFS+) drive and it appears in File Explorer with its own drive letter, like any other drive.
 
-> Status: early development. Not ready for use yet. v0.1 will be read-only.
+[Download the latest release](https://github.com/azharudh33n/orchardfs/releases/latest) · [Report a problem](https://github.com/azharudh33n/orchardfs/issues)
 
-## Plan for v0.1
+> **v0.1 is read-only.** You can open, copy and preview everything on a Mac drive. Orchard never writes to it, so it cannot damage your data.
 
-- Read APFS and HFS+/HFSX volumes from external drives, SSDs and raw disk images.
-- Mount each Mac volume as a drive letter in File Explorer, automatically on plug-in.
-- Tray app to see disks, open them and eject them.
-- One installer. No kernel driver of our own.
+## Features
 
-## Licensing
+- **APFS**: including case-sensitive volumes, multiple volumes per container, and compressed files.
+- **Encrypted APFS**: unlock software-encrypted volumes with their password.
+- **Mac OS Extended (HFS+ / HFSX)**: journaled and case-sensitive volumes, hard links, compressed files, resource forks.
+- **Automatic**: Orchard mounts Mac drives as soon as you plug them in, and shows a notification.
+- **Safe removal**: eject from the tray menu or use Windows "Safely Remove Hardware".
+- **Disk images**: open raw `.img`, `.iso` and read/write `.dmg` images from the command line.
+- **Explorer integration**: drive letter, volume name and Orchard drive icon in "This PC".
+- **No telemetry.** Orchard makes no network connections.
 
-- Filesystem libraries (`crates/vfs`, `crates/partition`, `crates/hfsplus`, `crates/apfs`, `crates/decmpfs`): MIT OR Apache-2.0.
-- The Orchard application, service and mount layer: GPL-3.0-or-later (they link WinFsp through winfsp-rs).
+<p align="center">
+  <img src="assets/screenshots/drives-light-100.png" alt="Orchard window listing Mac drives" width="48%">
+  <img src="assets/screenshots/drives-dark-100.png" alt="Orchard window in dark mode" width="48%">
+</p>
+
+## Install
+
+1. Download `OrchardSetup-<version>-x64.exe` from [Releases](https://github.com/azharudh33n/orchardfs/releases/latest).
+2. Run it and follow the steps. Setup also installs [WinFsp](https://winfsp.dev), which Orchard uses to show drives in Explorer, if it is not already installed.
+3. Plug in a Mac drive.
+
+Requirements: Windows 10 (22H2) or Windows 11, 64-bit (x64).
+
+Early releases are not code-signed yet. Windows SmartScreen can show "Windows protected your PC". Select **More info**, then **Run anyway**. Check the file against `SHA256SUMS.txt` on the release page if you want to be sure it is the original.
+
+## Use
+
+- **Open a drive**: plug it in. It appears in File Explorer under "This PC". The Orchard tray icon shows the drive letter.
+- **Encrypted APFS drive**: open Orchard from the tray, select **Unlock…** and type the volume password. Orchard does not store the password.
+- **Eject**: right-click the tray icon and select **Eject**, or use "Safely Remove Hardware".
+- **Settings**: turn off automatic mounting, show hidden Mac files, or start Orchard at sign-in.
+
+### Command line
+
+Setup adds `orchard.exe` to your PATH.
+
+```powershell
+orchard list                          # Mac volumes on all disks (run as Administrator)
+orchard ls disk:2 /Users -l           # list a folder on physical disk 2
+orchard cp disk:2 /Photos D:\Photos -r
+orchard info backup.img               # volumes in a disk image
+orchard mount backup.img --letter M   # mount an image until Ctrl+C
+```
+
+## Limitations
+
+- Read-only in v0.1. Write support is planned and will be opt-in.
+- Compressed `.dmg` images (UDZO, ULFO, sparse bundles) are not supported yet. Convert them on a Mac with `hdiutil convert image.dmg -format UDRW -o image-rw.dmg`.
+- Hardware-encrypted internal drives of Macs with a T2 chip or Apple silicon cannot be decrypted off the Mac.
+- Fusion drives, Apple RAID and SoftRAID sets are not supported.
+- Symbolic links appear as small text files that contain the link target.
+
+## How it works
+
+| Part | What it does |
+|---|---|
+| `crates/hfsplus`, `crates/apfs`, `crates/decmpfs` | Clean-room readers written from Apple's public specifications (TN1150, Apple File System Reference) |
+| `crates/partition`, `crates/engine` | Find Mac volumes on GPT, Apple Partition Map and MBR disks |
+| `crates/winmount` | Presents a volume to Windows through WinFsp, read-only |
+| `crates/service` | Background service: detects drives, mounts, unlocks, ejects |
+| `app/` | Tray and desktop app (Tauri) |
+| `installer/` | WiX setup that installs everything |
+
+Everything runs in user mode. Orchard installs no kernel driver of its own.
+
+## Build from source
+
+Requirements: Rust (stable), LLVM (for `libclang`), and for the installer the WiX 6 .NET tool.
+
+```powershell
+cargo test --workspace
+cargo build --release -p orchardfs-cli -p orchardfs-service -p orchardfs-app
+pwsh installer\build.ps1
+```
+
+Tests use real disk images made on macOS (`tests/fixtures`, generated by `scripts/fixtures`).
+
+## License
+
+- Filesystem libraries (`crates/vfs`, `partition`, `hfsplus`, `apfs`, `decmpfs`, `engine`, `windisk`, `ipc`): [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE).
+- Orchard app, service, CLI and mount layer: [GPL-3.0-or-later](LICENSE-GPL).
 
 Orchard uses [WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos](https://github.com/winfsp/winfsp).
 
-Orchard is an independent project. It is not affiliated with Apple Inc. Mac, APFS and macOS are trademarks of Apple Inc.
+Orchard is an independent project and is not affiliated with, endorsed by, or sponsored by Apple Inc. Apple, Mac, macOS and APFS are trademarks of Apple Inc.
