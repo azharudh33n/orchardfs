@@ -13,6 +13,7 @@ use crate::btree::{BTree, Resolver, Visit};
 use crate::bytes::{corrupt, u64_at};
 use crate::compress;
 use crate::container::{ApfsSuperblock, APFS_INCOMPAT_NORMALIZATION_INSENSITIVE};
+use crate::crypto::{block_unit, XtsKey, XTS_UNIT};
 use crate::names::{canonical, name_hash};
 use crate::object::{Store, OBJ_PHYSICAL, OBJ_STORAGETYPE_MASK};
 use crate::omap::ObjectMap;
@@ -40,6 +41,8 @@ const EXTENT_CACHE_LIMIT: usize = 256;
 /// A read-only APFS volume (current state or a snapshot).
 pub struct ApfsVolume {
     store: Arc<Store>,
+    /// Volume encryption key of an unlocked encrypted volume.
+    key: Option<Arc<XtsKey>>,
     tree: BTree,
     fext: Option<BTree>,
     case_insensitive: bool,
@@ -78,8 +81,13 @@ impl ApfsVolume {
         omap: Arc<ObjectMap>,
         xid: u64,
         (total_bytes, free_bytes): (u64, u64),
+        key: Option<Arc<XtsKey>>,
     ) -> Result<Self> {
-        let virt = Resolver::Virtual { omap, xid };
+        let virt = Resolver::Virtual {
+            omap,
+            xid,
+            key: key.clone(),
+        };
         let tree = BTree::open(
             store.clone(),
             trees.root_tree_oid,
@@ -107,6 +115,7 @@ impl ApfsVolume {
         };
         let vol = Self {
             store,
+            key,
             tree,
             fext,
             case_insensitive,
@@ -268,9 +277,44 @@ impl ApfsVolume {
                 .and_then(|p| p.checked_add(lo - e.logical))
                 .ok_or_else(|| corrupt(format!("extent at block {:#x} overflows", e.phys)))?;
             let range = (lo - offset) as usize..(hi - offset) as usize;
-            self.store.read_at(dev_off, &mut out[range])?;
+            match &self.key {
+                None => self.store.read_at(dev_off, &mut out[range])?,
+                Some(key) => self.read_encrypted(key, e, lo - e.logical, &mut out[range])?,
+            }
         }
         Ok(n)
+    }
+
+    /// Fill `out` with plaintext from byte `rel` of extent `e` of an
+    /// encrypted volume. Whole 512-byte units are read and decrypted.
+    ///
+    /// `crypto_id` is the tweak base in container blocks (the extent's
+    /// physical block when it was first written; it stays with the data if
+    /// the extent moves), so unit `i` of the extent uses tweak
+    /// `crypto_id * (block_size / 512) + i`, matching the tweak of metadata
+    /// blocks, which is their own physical 512-byte unit number.
+    fn read_encrypted(&self, key: &XtsKey, e: &Extent, rel: u64, out: &mut [u8]) -> Result<()> {
+        let tweak = e
+            .crypto_id
+            .ok_or_else(|| Error::Unsupported("encrypted extent without a crypto id".into()))?;
+        let unit = XTS_UNIT as u64;
+        let first = rel / unit;
+        let start = first * unit;
+        let end = (rel + out.len() as u64).next_multiple_of(unit);
+        let dev_off = e
+            .phys
+            .checked_mul(self.store.bs())
+            .and_then(|p| p.checked_add(start))
+            .ok_or_else(|| corrupt(format!("extent at block {:#x} overflows", e.phys)))?;
+        let mut buf = vec![0u8; (end - start) as usize];
+        self.store.read_at(dev_off, &mut buf)?;
+        key.decrypt(
+            &mut buf,
+            block_unit(tweak, self.store.bs()) + u128::from(first),
+        )?;
+        let skip = (rel - start) as usize;
+        out.copy_from_slice(&buf[skip..skip + out.len()]);
+        Ok(())
     }
 
     /// `(compression type, uncompressed size)` for a compressed file.

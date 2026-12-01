@@ -82,12 +82,27 @@ fn fixtures_open_with_expected_volumes() {
             .iter()
             .find(|v| v.name == want_name && fs_type_name(v.fs_type) == want_fs)
             .unwrap_or_else(|| panic!("{name}: no {want_fs} volume named {want_name} in {vols:?}"));
-        // Encrypted APFS is listed but not opened in v0.1.
+        // Encrypted APFS is listed locked, and opens only with the password.
         if name.contains("encrypted") {
             assert!(vol.encrypted, "{name}: not flagged encrypted");
-            assert!(vol.fs.is_none(), "{name}: encrypted volume opened");
-            let reason = vol.unavailable_reason.as_deref().unwrap_or_default();
-            assert!(reason.contains("encrypted"), "{name}: reason {reason:?}");
+            assert!(vol.is_locked(), "{name}: not locked: {vol:?}");
+            let dev = open_image(&img.0).unwrap();
+            assert!(matches!(
+                orchardfs_engine::unlock(dev.clone(), &vol.id_suffix, "wrong"),
+                Err(orchardfs_engine::UnlockError::WrongPassword)
+            ));
+            let fs = orchardfs_engine::unlock(dev, &vol.id_suffix, "orchard-test-password")
+                .unwrap_or_else(|e| panic!("{name}: unlock: {e}"));
+            let root: Vec<String> = fs
+                .read_dir(fs.root())
+                .unwrap()
+                .into_iter()
+                .map(|e| e.name)
+                .collect();
+            assert!(
+                root.iter().any(|n| n == "secret.txt"),
+                "{name}: root {root:?}"
+            );
             continue;
         }
         assert!(!vol.encrypted, "{name}: flagged encrypted");

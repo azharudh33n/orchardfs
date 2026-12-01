@@ -7,6 +7,8 @@ use macmount_vfs::{BlockDevice, Error, Result};
 
 use crate::btree::{BTree, Resolver};
 use crate::bytes::{c_string, corrupt, slice, u16_at, u32_at, u64_at, uuid_at};
+use crate::crypto::XtsKey;
+use crate::keybag::{self, Locker};
 use crate::object::{
     check_object, checksum_ok, ObjHeader, Store, OBJECT_TYPE_CHECKPOINT_MAP, OBJECT_TYPE_FS,
     OBJECT_TYPE_NX_SUPERBLOCK, OBJECT_TYPE_SPACEMAN, OBJ_PHYSICAL, OBJ_STORAGETYPE_MASK,
@@ -26,6 +28,7 @@ const MAX_BLOCK_SIZE: u32 = 65536;
 const MAX_DESC_BLOCKS: u64 = 1 << 16;
 
 pub(crate) const APFS_FS_UNENCRYPTED: u64 = 0x1;
+pub(crate) const APFS_FS_ONEKEY: u64 = 0x8;
 pub(crate) const APFS_INCOMPAT_CASE_INSENSITIVE: u64 = 0x1;
 pub(crate) const APFS_INCOMPAT_NORMALIZATION_INSENSITIVE: u64 = 0x8;
 pub(crate) const APFS_INCOMPAT_SEALED_VOLUME: u64 = 0x20;
@@ -46,6 +49,8 @@ pub(crate) struct NxSuperblock {
     pub omap_oid: u64,
     /// Non-zero entries of `nx_fs_oid`, with their slot index.
     pub fs_oids: Vec<(usize, u64)>,
+    /// `nx_keylocker`: start block and block count of the container keybag.
+    pub keylocker: (u64, u64),
 }
 
 impl NxSuperblock {
@@ -74,6 +79,7 @@ impl NxSuperblock {
             spaceman_oid: u64_at(b, 152)?,
             omap_oid: u64_at(b, 160)?,
             fs_oids,
+            keylocker: (u64_at(b, 1296)?, u64_at(b, 1304)?),
         })
     }
 }
@@ -307,7 +313,68 @@ impl Container {
             omap,
             self.nx.xid,
             self.volume_space(&sb),
+            None,
         )
+    }
+
+    /// Open encrypted volume `index` with its password (or its personal
+    /// recovery key, which unlocks the same way).
+    ///
+    /// Only software encryption with one volume key (`APFS_FS_ONEKEY`, the
+    /// macOS default for external drives) is supported. A password that
+    /// opens none of the volume's unlock records fails with an error for
+    /// which [`crate::is_wrong_password`] is `true`. An unencrypted volume
+    /// opens as with [`Container::open_volume`]; the password is ignored.
+    ///
+    /// Key derivation runs PBKDF2 with the iteration count stored on disk
+    /// (typically a few hundred thousand), so this call takes a noticeable
+    /// fraction of a second per unlock record.
+    pub fn open_encrypted_volume(&self, index: usize, password: &str) -> Result<ApfsVolume> {
+        let sb = self.volume_superblock(index)?;
+        let key = if sb.encrypted() {
+            Some(Arc::new(self.unlock(&sb, password)?))
+        } else {
+            None
+        };
+        let omap = Arc::new(ObjectMap::open(self.store.clone(), sb.omap_oid)?);
+        ApfsVolume::new(
+            self.store.clone(),
+            sb.clone(),
+            &sb,
+            omap,
+            self.nx.xid,
+            self.volume_space(&sb),
+            key,
+        )
+    }
+
+    /// The password hint stored for encrypted volume `index`, if it has one
+    /// and the keybags can be read.
+    pub fn volume_password_hint(&self, index: usize) -> Option<String> {
+        let sb = self.volume_superblock(index).ok()?;
+        if !sb.encrypted() {
+            return None;
+        }
+        keybag::password_hint(&self.store, &self.locker(), &sb.uuid)
+            .ok()
+            .flatten()
+    }
+
+    fn locker(&self) -> Locker {
+        Locker {
+            start: self.nx.keylocker.0,
+            count: self.nx.keylocker.1,
+            container_uuid: self.nx.uuid,
+        }
+    }
+
+    fn unlock(&self, sb: &ApfsSuperblock, password: &str) -> Result<XtsKey> {
+        if sb.fs_flags & APFS_FS_ONEKEY == 0 {
+            return Err(Error::Unsupported(
+                "volume with per-file encryption keys (hardware encryption)".into(),
+            ));
+        }
+        keybag::unlock(&self.store, &self.locker(), &sb.uuid, password)
     }
 
     /// Snapshots of volume `index`, oldest first.
@@ -339,6 +406,7 @@ impl Container {
             omap,
             xid,
             self.volume_space(&current),
+            None,
         )
     }
 
@@ -394,6 +462,7 @@ impl Container {
         let virt = Resolver::Virtual {
             omap,
             xid: self.nx.xid,
+            key: None,
         };
         let root_loc = if sb.snap_meta_tree_type & OBJ_STORAGETYPE_MASK == OBJ_PHYSICAL {
             Resolver::Physical

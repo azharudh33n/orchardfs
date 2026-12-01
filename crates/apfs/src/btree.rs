@@ -12,10 +12,11 @@ use std::sync::Arc;
 use macmount_vfs::{Error, Result};
 
 use crate::bytes::{corrupt, slice, u16_at, u32_at, u64_at};
+use crate::crypto::{block_unit, XtsKey};
 use crate::object::{
     check_object, Store, OBJECT_TYPE_BTREE, OBJECT_TYPE_BTREE_NODE, OBJ_HEADER_SIZE,
 };
-use crate::omap::ObjectMap;
+use crate::omap::{ObjectMap, OMAP_VAL_ENCRYPTED};
 
 pub(crate) const BTNODE_ROOT: u16 = 0x0001;
 pub(crate) const BTNODE_LEAF: u16 = 0x0002;
@@ -194,19 +195,33 @@ pub(crate) enum Resolver {
     /// Object ids are physical block addresses.
     Physical,
     /// Object ids are virtual and resolved through an object map at `xid`.
-    Virtual { omap: Arc<ObjectMap>, xid: u64 },
+    /// Objects the map flags as encrypted are decrypted with `key`.
+    Virtual {
+        omap: Arc<ObjectMap>,
+        xid: u64,
+        key: Option<Arc<XtsKey>>,
+    },
 }
 
 impl Resolver {
-    fn locate(&self, oid: u64) -> Result<u64> {
+    /// Physical address of `oid`, and the key to decrypt it with when the
+    /// object is encrypted.
+    fn locate(&self, oid: u64) -> Result<(u64, Option<&XtsKey>)> {
         match self {
-            Resolver::Physical => Ok(oid),
-            Resolver::Virtual { omap, xid } => {
-                omap.lookup(oid, *xid)?.map(|v| v.paddr).ok_or_else(|| {
+            Resolver::Physical => Ok((oid, None)),
+            Resolver::Virtual { omap, xid, key } => {
+                let val = omap.lookup(oid, *xid)?.ok_or_else(|| {
                     corrupt(format!(
                         "virtual object {oid:#x} missing from the object map"
                     ))
-                })
+                })?;
+                if val.flags & OMAP_VAL_ENCRYPTED == 0 {
+                    return Ok((val.paddr, None));
+                }
+                match key {
+                    Some(k) => Ok((val.paddr, Some(k.as_ref()))),
+                    None => Err(Error::Unsupported("encrypted volume".into())),
+                }
             }
         }
     }
@@ -342,11 +357,14 @@ impl BTree {
 
 /// Read, verify and parse one node, using the shared cache.
 fn load_node(store: &Store, loc: &Resolver, oid: u64) -> Result<Arc<Node>> {
-    let paddr = loc.locate(oid)?;
+    let (paddr, key) = loc.locate(oid)?;
     if let Some(n) = store.cached_node((paddr, oid)) {
         return Ok(n);
     }
-    let buf = store.read_blocks(paddr, 1)?;
+    let mut buf = store.read_blocks(paddr, 1)?;
+    if let Some(key) = key {
+        key.decrypt(&mut buf, block_unit(paddr, store.bs()))?;
+    }
     let flags = u16_at(&buf, 32)?;
     let no_header =
         flags & BTNODE_NOHEADER != 0 && buf.iter().take(OBJ_HEADER_SIZE).all(|&b| b == 0);

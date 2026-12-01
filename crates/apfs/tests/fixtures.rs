@@ -3,7 +3,9 @@
 //! For every `tests/fixtures/apfs*.manifest.json` the matching `.img.gz` is
 //! unpacked to a temporary file, the APFS container is found with
 //! `macmount_partition::scan`, volume 0 is opened and every manifest entry is
-//! verified. With no fixtures present the test passes and prints a note.
+//! verified. Encrypted fixtures must refuse `open_volume` and a wrong
+//! password, then open with their password and verify like the others.
+//! With no fixtures present the test passes and prints a note.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -17,6 +19,9 @@ use macmount_vfs::{resolve_path, Error, FileDevice, FileKind, Filesystem, SubDev
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
+
+/// Password of `apfs-encrypted` (see `tests/fixtures/SOURCE.md`).
+const ENCRYPTED_PASSWORD: &str = "orchard-test-password";
 
 /// `MACMOUNT_APFS_FIXTURES` overrides the directory (used to self-test this
 /// harness with a synthetic image).
@@ -90,6 +95,28 @@ fn sha256_of(fs: &dyn Filesystem, id: u64) -> macmount_vfs::Result<(String, u64)
     }
 }
 
+/// Reads at odd offsets and lengths (crossing 512-byte AES-XTS units and
+/// blocks) must return the same bytes as one whole-file read.
+fn unaligned_reads_agree(fs: &dyn Filesystem, id: u64, len: u64) -> Result<(), String> {
+    if len == 0 || len > 1 << 20 {
+        return Ok(());
+    }
+    let mut whole = vec![0u8; len as usize];
+    let n = fs.read(id, 0, &mut whole).map_err(|e| e.to_string())?;
+    if n as u64 != len {
+        return Err(format!("whole read returned {n} of {len} bytes"));
+    }
+    for (off, size) in [(len / 3, 777u64), (len.saturating_sub(5), 9), (1, 4097)] {
+        let mut part = vec![0u8; size as usize];
+        let got = fs.read(id, off, &mut part).map_err(|e| e.to_string())?;
+        let want = &whole[off as usize..(off + size).min(len) as usize];
+        if &part[..got] != want {
+            return Err(format!("read of {size} bytes at {off} differs"));
+        }
+    }
+    Ok(())
+}
+
 fn check_fixture(manifest_path: &Path) -> Vec<String> {
     let mut errs = Vec::new();
     let text = fs::read_to_string(manifest_path).expect("read manifest");
@@ -116,19 +143,31 @@ fn check_fixture(manifest_path: &Path) -> Vec<String> {
     let first = volumes
         .first()
         .unwrap_or_else(|| panic!("{name}: no volumes"));
-    if name.contains("encrypted") {
-        // Encryption support is planned for v0.2: v0.1 must detect and refuse it.
+    let vol = if name.contains("encrypted") {
         assert!(first.encrypted, "{name}: volume not reported as encrypted");
-        assert!(
-            container.open_volume(first.index).is_err(),
-            "{name}: encrypted volume opened without a password"
+        match container.open_volume(first.index) {
+            Err(Error::Unsupported(what)) => assert!(what.contains("encrypted"), "{name}: {what}"),
+            other => panic!("{name}: open_volume without a password gave {other:?}"),
+        }
+        match container.open_encrypted_volume(first.index, "not-the-password") {
+            Err(e) => assert!(
+                macmount_apfs::is_wrong_password(&e),
+                "{name}: wrong password gave {e}"
+            ),
+            Ok(_) => panic!("{name}: wrong password opened the volume"),
+        }
+        println!(
+            "{name}: refused without a password and with a wrong one; hint {:?}",
+            container.volume_password_hint(first.index)
         );
-        println!("{name}: encrypted volume detected and refused (expected in v0.1)");
-        return errs;
-    }
-    let vol = container
-        .open_volume(first.index)
-        .unwrap_or_else(|e| panic!("{name}: open volume: {e}"));
+        container
+            .open_encrypted_volume(first.index, ENCRYPTED_PASSWORD)
+            .unwrap_or_else(|e| panic!("{name}: unlock with the password: {e}"))
+    } else {
+        container
+            .open_volume(first.index)
+            .unwrap_or_else(|e| panic!("{name}: open volume: {e}"))
+    };
     let fs: &dyn Filesystem = &vol;
     let info = fs.volume_info();
 
@@ -198,6 +237,9 @@ fn check_fixture(manifest_path: &Path) -> Vec<String> {
                                 "{ctx}: sha256 {sum} over {len} bytes, expected {}",
                                 e["sha256"]
                             ));
+                        }
+                        if let Err(msg) = unaligned_reads_agree(fs, entry.id, len) {
+                            errs.push(format!("{ctx}: {msg}"));
                         }
                     }
                     Err(Error::Unsupported(what)) if e["compressed"].as_bool() == Some(true) => {

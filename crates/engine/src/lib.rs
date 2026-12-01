@@ -187,15 +187,71 @@ fn open_apfs(
             match container.open_volume(v.index) {
                 Ok(fs) => vol.fs = Some(Arc::new(fs)),
                 Err(_) if v.encrypted => {
-                    vol.unavailable_reason = Some(
-                        "encrypted volume: unlocking with a password is not supported yet".into(),
-                    )
+                    vol.unavailable_reason = Some(LOCKED_REASON.into());
                 }
                 Err(e) => vol.unavailable_reason = Some(format!("cannot open APFS volume: {e}")),
             }
             vol
         })
         .collect()
+}
+
+/// `unavailable_reason` of an encrypted volume that needs [`unlock`].
+pub const LOCKED_REASON: &str = "encrypted volume: password required";
+
+impl OpenedVolume {
+    /// True for an encrypted volume that can be opened with [`unlock`].
+    pub fn is_locked(&self) -> bool {
+        self.encrypted
+            && self.fs.is_none()
+            && self.unavailable_reason.as_deref() == Some(LOCKED_REASON)
+    }
+}
+
+/// Why [`unlock`] failed.
+#[derive(Debug)]
+pub enum UnlockError {
+    WrongPassword,
+    Other(String),
+}
+
+impl fmt::Display for UnlockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            UnlockError::WrongPassword => f.write_str("wrong password"),
+            UnlockError::Other(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for UnlockError {}
+
+/// Open the encrypted APFS volume `id_suffix` (as returned by
+/// [`open_volumes`], e.g. `p1/v0`) on `dev` with `password`.
+pub fn unlock(
+    dev: Arc<dyn BlockDevice>,
+    id_suffix: &str,
+    password: &str,
+) -> Result<Arc<dyn Filesystem>, UnlockError> {
+    let other = |m: String| UnlockError::Other(m);
+    let (part_no, slot) = id_suffix
+        .strip_prefix('p')
+        .and_then(|rest| rest.split_once("/v"))
+        .and_then(|(p, v)| Some((p.parse::<usize>().ok()?, v.parse::<usize>().ok()?)))
+        .ok_or_else(|| other(format!("not an APFS volume id: {id_suffix}")))?;
+    let found = macmount_partition::scan(&*dev).map_err(|e| other(e.to_string()))?;
+    let part = part_no
+        .checked_sub(1)
+        .and_then(|i| found.get(i))
+        .filter(|p| p.kind == VolumeKind::ApfsContainer)
+        .ok_or_else(|| other(format!("no APFS container at {id_suffix}")))?;
+    let sub = SubDevice::new(dev, part.offset, part.len).map_err(|e| other(e.to_string()))?;
+    let container = Container::open(Arc::new(sub)).map_err(|e| other(e.to_string()))?;
+    match container.open_encrypted_volume(slot, password) {
+        Ok(fs) => Ok(Arc::new(fs)),
+        Err(e) if macmount_apfs::is_wrong_password(&e) => Err(UnlockError::WrongPassword),
+        Err(e) => Err(other(format!("cannot unlock volume: {e}"))),
+    }
 }
 
 /// Size of a UDIF (`.dmg`) trailer.

@@ -22,6 +22,16 @@
 //! verified, offsets are bounds-checked, tree depth is capped and child
 //! levels must strictly decrease, so corrupt input yields `Error::Corrupt`
 //! instead of a panic or a loop.
+//!
+//! # Encrypted volumes
+//!
+//! Software-encrypted volumes ([`VolumeSummary::encrypted`]) are refused by
+//! [`Container::open_volume`] and opened with
+//! [`Container::open_encrypted_volume`], which takes the volume password (or
+//! the personal recovery key). A password that matches no unlock record
+//! fails with an error for which [`is_wrong_password`] returns `true`; every
+//! other failure is an ordinary `Corrupt`/`Unsupported`/`Io` error.
+//! Hardware encryption (T2, Apple silicon internal storage) is not supported.
 
 #![forbid(unsafe_code)]
 
@@ -29,6 +39,8 @@ mod btree;
 mod bytes;
 mod compress;
 mod container;
+mod crypto;
+mod keybag;
 mod names;
 mod object;
 mod omap;
@@ -38,5 +50,22 @@ mod testimg;
 mod volume;
 
 pub use container::{role_name, Container, SnapshotInfo, VolumeSummary};
+pub use keybag::WrongPassword;
 pub use records::SiblingLink;
 pub use volume::{ApfsVolume, ROOT_DIR_INO_NUM};
+
+/// True when `e` reports a password that unlocks none of the volume's
+/// unlock records (from [`Container::open_encrypted_volume`]).
+///
+/// The signal is an `Error::Io` of kind `PermissionDenied` whose payload is
+/// [`WrongPassword`]; this keeps `macmount_vfs::Error` unchanged while letting
+/// callers tell a mistyped password from a damaged keybag without matching
+/// message text.
+pub fn is_wrong_password(e: &macmount_vfs::Error) -> bool {
+    match e {
+        macmount_vfs::Error::Io(io) => io
+            .get_ref()
+            .is_some_and(|inner| inner.is::<WrongPassword>()),
+        _ => false,
+    }
+}

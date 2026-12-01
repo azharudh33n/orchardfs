@@ -241,6 +241,9 @@ pub(crate) struct Extent {
     pub logical: u64,
     pub len: u64,
     pub phys: u64,
+    /// AES-XTS tweak (data-unit number) of the extent's first 512 bytes on
+    /// encrypted volumes (`APFS_FS_ONEKEY`); `None` when not recorded.
+    pub crypto_id: Option<u64>,
 }
 
 impl Extent {
@@ -250,6 +253,7 @@ impl Extent {
             logical: u64_at(key, 8)?,
             len: u64_at(val, 0)? & J_FILE_EXTENT_LEN_MASK,
             phys: u64_at(val, 8)?,
+            crypto_id: u64_at(val, 16).ok(),
         })
     }
 
@@ -259,6 +263,7 @@ impl Extent {
             logical: u64_at(key, 8)?,
             len: u64_at(val, 0)? & J_FILE_EXTENT_LEN_MASK,
             phys: u64_at(val, 8)?,
+            crypto_id: None,
         })
     }
 }
