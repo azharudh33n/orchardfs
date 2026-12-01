@@ -1,0 +1,20 @@
+[package]
+name = "macmount-apfs"
+description = "Read-only APFS container and volume reader for macmount"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+macmount-vfs = { path = "../vfs" }
+macmount-decmpfs = { path = "../decmpfs" }
+unicode-normalization = "0.1.24"
+caseless = "0.2.2"
+
+[dev-dependencies]
+macmount-partition = { path = "../partition" }
+flate2 = "1.1"
+sha2 = "0.10.9"
+serde_json = "1.0.145"

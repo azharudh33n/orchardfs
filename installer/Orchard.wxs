@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Orchard MSI (WiX v6). Build with installer/build.ps1, which passes:
+    Version     MSI ProductVersion (major.minor.patch)
+    BinDir      folder with orchard.exe, orchard-service.exe, orchard-app.exe
+    AssetsDir   folder with orchard.ico, orchard-drive.ico
+    RepoRoot    repository root (LICENSE-* files)
+    InstallerDir  this folder (License.rtf, THIRD-PARTY-NOTICES.txt)
+
+  The UpgradeCode below must never change. See installer/README.md.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="Orchard"
+           Manufacturer="Orchard contributors"
+           Version="$(var.Version)"
+           UpgradeCode="467E8309-2377-4A70-8B2E-8A539EC751CD"
+           Scope="perMachine"
+           InstallerVersion="500"
+           Language="1033"
+           Compressed="yes">
+
+    <SummaryInformation Description="Orchard $(var.Version) - mount Mac drives (APFS, HFS+) in File Explorer" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed. Setup will now exit." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Add/Remove Programs -->
+    <Icon Id="Orchard.ico" SourceFile="$(var.AssetsDir)\orchard.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Orchard.ico" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/azharudh33n/orchardfs/issues" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/azharudh33n/orchardfs" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/azharudh33n/orchardfs/releases" />
+
+    <!-- 1 = add the install folder to the system PATH (default), 0 = do not. -->
+    <Property Id="ADD_TO_PATH" Value="1" Secure="yes" />
+
+    <!-- Keep a custom install folder across major upgrades. -->
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="PreviousInstallDir" Root="HKLM" Key="SOFTWARE\Orchard" Name="InstallDir" Type="raw" Bitness="always64" />
+    </Property>
+
+    <!-- WinFsp is a prerequisite. OrchardSetup.exe (Bundle.wxs) installs it first. -->
+    <Property Id="WINFSPINSTALLDIR">
+      <RegistrySearch Id="WinFspInstallDir" Root="HKLM" Key="SOFTWARE\WinFsp" Name="InstallDir" Type="raw" Bitness="always32" />
+    </Property>
+    <Launch Condition="Installed OR WINFSPINSTALLDIR"
+            Message="Orchard needs WinFsp 2.2 or later. Run OrchardSetup.exe, which installs WinFsp for you, or install WinFsp from https://winfsp.dev and run this installer again." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Orchard" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <ComponentGroup Id="OrchardFiles" Directory="INSTALLFOLDER">
+      <Component Id="CliExe">
+        <File Id="OrchardCliExe" Source="$(var.BinDir)\orchard.exe" KeyPath="yes" />
+      </Component>
+
+      <Component Id="ServiceExe">
+        <File Id="OrchardServiceExe" Source="$(var.BinDir)\orchard-service.exe" KeyPath="yes" />
+        <ServiceInstall Id="OrchardServiceInstall"
+                        Name="OrchardService"
+                        DisplayName="Orchard Service"
+                        Description="Mounts Mac drives (APFS, HFS+) in File Explorer."
+                        Type="ownProcess"
+                        Start="auto"
+                        ErrorControl="normal"
+                        Account="LocalSystem"
+                        Vital="yes">
+          <util:ServiceConfig FirstFailureActionType="restart"
+                              SecondFailureActionType="restart"
+                              ThirdFailureActionType="none"
+                              RestartServiceDelayInSeconds="10"
+                              ResetPeriodInDays="1" />
+        </ServiceInstall>
+        <!-- Stop on install too, so a major upgrade or repair can replace the binary. -->
+        <ServiceControl Id="OrchardServiceControl" Name="OrchardService" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Orchard" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Orchard" Name="Version" Type="string" Value="$(var.Version)" />
+      </Component>
+
+      <Component Id="AppExe">
+        <File Id="OrchardAppExe" Source="$(var.BinDir)\orchard-app.exe" KeyPath="yes">
+          <Shortcut Id="OrchardStartMenuShortcut"
+                    Directory="ProgramMenuFolder"
+                    Name="Orchard"
+                    Description="Open Mac drives in File Explorer"
+                    WorkingDirectory="INSTALLFOLDER"
+                    Icon="Orchard.ico">
+            <!-- Toast notifications need a shortcut with an AppUserModelID. -->
+            <ShortcutProperty Key="System.AppUserModel.ID" Value="Orchard.App" />
+          </Shortcut>
+        </File>
+      </Component>
+
+      <File Id="OrchardIco" Source="$(var.AssetsDir)\orchard.ico" Name="orchard.ico" />
+      <!-- The service uses this file for DriveIcons\<letter>\DefaultIcon. -->
+      <File Id="OrchardDriveIco" Source="$(var.AssetsDir)\orchard-drive.ico" Name="orchard-drive.ico" />
+
+      <File Id="LicenseGpl" Source="$(var.RepoRoot)\LICENSE-GPL" Name="LICENSE-GPL.txt" />
+      <File Id="LicenseMit" Source="$(var.RepoRoot)\LICENSE-MIT" Name="LICENSE-MIT.txt" />
+      <File Id="LicenseApache" Source="$(var.RepoRoot)\LICENSE-APACHE" Name="LICENSE-APACHE.txt" />
+      <File Id="ThirdPartyNotices" Source="$(var.InstallerDir)\THIRD-PARTY-NOTICES.txt" Name="THIRD-PARTY-NOTICES.txt" />
+    </ComponentGroup>
+
+    <Component Id="PathEntry" Directory="INSTALLFOLDER">
+      <Environment Id="OrchardPath" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" System="yes" Permanent="no" />
+      <RegistryValue Root="HKLM" Key="SOFTWARE\Orchard" Name="AddedToPath" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="Main" Title="Orchard" Description="The Orchard app, the Orchard Service and the orchard command-line tool."
+             Level="1" AllowAbsent="no" Display="expand" ConfigurableDirectory="INSTALLFOLDER">
+      <ComponentGroupRef Id="OrchardFiles" />
+
+      <Feature Id="AddToPath" Title="Add to PATH" Description="Lets you run the orchard command from any terminal."
+               Level="1" AllowAbsent="yes">
+        <!-- ADD_TO_PATH=0 deselects the feature (level above INSTALLLEVEL), it stays selectable in the UI. -->
+        <Level Value="2" Condition="ADD_TO_PATH = &quot;0&quot;" />
+        <ComponentRef Id="PathEntry" />
+      </Feature>
+    </Feature>
+
+    <ui:WixUI Id="WixUI_FeatureTree" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.InstallerDir)\License.rtf" />
+  </Package>
+</Wix>

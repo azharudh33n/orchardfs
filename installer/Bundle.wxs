@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  OrchardSetup.exe: WiX v6 Burn bundle. It installs WinFsp (unmodified MSI, only
+  when WinFsp 2.2 or later is not installed yet), then the Orchard MSI.
+  Build with installer/build.ps1, which passes:
+    Version, AssetsDir, InstallerDir, LogoFile (PNG), WinFspMsi, OrchardMsi
+
+  The UpgradeCode below must never change. See installer/README.md.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <!-- Name is shown in Add/Remove Programs; the setup window title is "[WixBundleName] Setup" = "Orchard Setup". -->
+  <Bundle Name="Orchard"
+          Manufacturer="Orchard contributors"
+          Version="$(var.Version)"
+          UpgradeCode="7F1436CA-7AE8-473C-9060-688DE5DF48BD"
+          IconSourceFile="$(var.AssetsDir)\orchard.ico"
+          AboutUrl="https://github.com/azharudh33n/orchardfs"
+          HelpUrl="https://github.com/azharudh33n/orchardfs/issues"
+          UpdateUrl="https://github.com/azharudh33n/orchardfs/releases"
+          Copyright="Copyright (C) Orchard contributors">
+
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="rtfLicense"
+                                              LicenseFile="$(var.InstallerDir)\License.rtf"
+                                              LogoFile="$(var.LogoFile)"
+                                              ShowVersion="yes"
+                                              SuppressOptionsUI="yes"
+                                              LaunchTarget="[ProgramFiles64Folder]Orchard\orchard-app.exe" />
+    </BootstrapperApplication>
+
+    <!-- Version of any installed WinFsp (same UpgradeCode for all WinFsp releases). Unset when absent. -->
+    <util:ProductSearch Id="WinFspVersionSearch"
+                        UpgradeCode="5466A3D8-3AA1-4240-B6A0-3A051940A3EC"
+                        Result="version"
+                        Variable="WinFspInstalledVersion" />
+
+    <!-- OrchardSetup.exe AddToPath=0 skips the PATH entry. -->
+    <Variable Name="AddToPath" Type="string" Value="1" bal:Overridable="yes" />
+
+    <Chain>
+      <!-- Permanent: other apps may use WinFsp, so uninstalling Orchard keeps it.
+           Visible: WinFsp keeps its own Add/Remove Programs entry. -->
+      <MsiPackage Id="WinFsp"
+                  SourceFile="$(var.WinFspMsi)"
+                  Permanent="yes"
+                  Vital="yes"
+                  Visible="yes"
+                  InstallCondition="NOT WinFspInstalledVersion OR WinFspInstalledVersion &lt; v2.2" />
+
+      <MsiPackage Id="Orchard" SourceFile="$(var.OrchardMsi)" Vital="yes">
+        <MsiProperty Name="ADD_TO_PATH" Value="[AddToPath]" />
+      </MsiPackage>
+    </Chain>
+  </Bundle>
+</Wix>

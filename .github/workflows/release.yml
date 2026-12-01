@@ -1,0 +1,96 @@
+name: release
+
+# Push a tag "v<version>" (the version in Cargo.toml [workspace.package]) to
+# build the installer and create a DRAFT GitHub Release. Review the draft and
+# publish it by hand.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows-installer:
+    name: Build installer and draft release
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: write # create the draft release and upload its assets
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      # Keep in step with installer/README.md. build.ps1 adds the WiX extensions with the same version.
+      WIX_VERSION: 6.0.2
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # No build cache here: release binaries are built from a clean state.
+      - name: Install Rust stable
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Check libclang
+        run: |
+          if (-not (Test-Path (Join-Path $env:LIBCLANG_PATH 'libclang.dll'))) {
+            Write-Host "::error::libclang.dll not found in $env:LIBCLANG_PATH."
+            exit 1
+          }
+
+      - name: Install WiX
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
+
+      - name: Build MSI and bundle
+        run: ./installer/build.ps1 -ExpectVersion ($env:TAG.Substring(1))
+
+      # --- Code signing: PLACEHOLDER, DISABLED --------------------------------
+      # Enable after the SignPath Foundation application is approved
+      # (https://signpath.org). Signing must happen inside build.ps1, in this order:
+      #   1. sign orchard.exe, orchard-service.exe, orchard-app.exe (before the MSI is built)
+      #   2. sign the MSI (before the bundle is built)
+      #   3. build the bundle, then: wix burn detach <exe> -engine engine.exe,
+      #      sign engine.exe, wix burn reattach <exe> -engine engine.exe -o <exe>,
+      #      sign the bundle exe
+      # The SignPath organization, project and API token are not set up yet.
+      # Do not add secrets until they exist.
+      - name: Code signing (placeholder, disabled)
+        if: ${{ false }}
+        run: |
+          Write-Host '::error::Code signing is not configured.'
+          exit 1
+
+      - name: SHA-256 checksums
+        run: |
+          $files = Get-ChildItem dist -File | Where-Object { $_.Extension -in '.msi', '.exe' } | Sort-Object Name
+          if ($files.Count -ne 2) { Write-Host "::error::Expected 2 installer files in dist/, found $($files.Count)."; exit 1 }
+          $lines = $files | ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name }
+          [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), (($lines -join "`n") + "`n"))
+          Get-Content dist/SHA256SUMS.txt
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = $env:TAG.Substring(1)
+          $assets = @(Get-ChildItem dist -File | Where-Object { $_.Extension -in '.msi', '.exe' } | ForEach-Object FullName) + (Resolve-Path dist/SHA256SUMS.txt).Path
+          $flags = @('--draft', '--verify-tag', '--generate-notes', '--title', "Orchard $version")
+          if ($version.Contains('-')) { $flags += '--prerelease' }
+          gh release create $env:TAG @flags @assets

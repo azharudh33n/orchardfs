@@ -3,3 +3,7 @@
 *.dmg
 !tests/fixtures/**/*.img.zst
 /fixtures-build/
+
+# Installer build (installer/build.ps1)
+/installer/deps/
+/dist/

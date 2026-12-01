@@ -1,0 +1,32 @@
+{
+ "name": "apfs-encrypted",
+ "fs": "apfs",
+ "case_sensitive": false,
+ "volume_name": "ORCHARD",
+ "entries": [
+  {
+   "path": "folder",
+   "inode": 19,
+   "nlink": 3,
+   "type": "dir"
+  },
+  {
+   "path": "secret.txt",
+   "inode": 18,
+   "nlink": 1,
+   "type": "file",
+   "size": 11,
+   "sha256": "492cb4e5121e0c160628ff636e10c0614240e540e90fcf52be576a76b433e4b4",
+   "compressed": false
+  },
+  {
+   "path": "folder/inner.txt",
+   "inode": 20,
+   "nlink": 1,
+   "type": "file",
+   "size": 7,
+   "sha256": "7b2441693c861bf6969869d8b6f45f098bc8ef07b78ca043a1cb663159aabb10",
+   "compressed": false
+  }
+ ]
+}

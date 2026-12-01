@@ -1,0 +1,101 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows:
+    name: Windows (fmt, clippy, test)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      # bindgen (winfsp-sys) needs libclang. LLVM is preinstalled on GitHub Windows images.
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustc --version
+
+      - name: Locate libclang
+        run: |
+          if (Test-Path (Join-Path $env:LIBCLANG_PATH 'libclang.dll')) {
+            Write-Host "libclang: $env:LIBCLANG_PATH"
+            exit 0
+          }
+          $clang = Get-Command clang -ErrorAction SilentlyContinue
+          if ($clang -and (Test-Path (Join-Path (Split-Path $clang.Source) 'libclang.dll'))) {
+            $dir = Split-Path $clang.Source
+            Write-Host "libclang: $dir"
+            "LIBCLANG_PATH=$dir" >> $env:GITHUB_ENV
+            exit 0
+          }
+          Write-Host '::error::libclang.dll not found. Install LLVM or set LIBCLANG_PATH.'
+          exit 1
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace
+
+  portable:
+    name: Linux (platform-independent crates)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo test (portable crates)
+        run: |
+          set -euo pipefail
+          # Crates that must build and pass on any OS (ADR 0001). Map each
+          # directory to its package name, so renames do not break this job.
+          meta=$(cargo metadata --no-deps --format-version 1)
+          args=()
+          for dir in vfs partition hfsplus apfs decmpfs ipc engine; do
+            pkg=$(jq -r --arg m "$PWD/crates/$dir/Cargo.toml" \
+              '.packages[] | select(.manifest_path == $m) | .name' <<<"$meta")
+            if [ -z "$pkg" ]; then
+              echo "::warning::crates/$dir is not a workspace package yet; skipped."
+              continue
+            fi
+            args+=(-p "$pkg")
+          done
+          echo "Testing: ${args[*]}"
+          cargo test "${args[@]}"

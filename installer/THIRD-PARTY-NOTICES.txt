@@ -1,0 +1,62 @@
+Orchard - third-party notices
+=============================
+
+Orchard source code: https://github.com/azharudh33n/orchardfs
+
+Orchard license
+---------------
+- Orchard app (orchard-app.exe), Orchard Service (orchard-service.exe) and the
+  orchard command-line tool (orchard.exe): GPL-3.0-or-later (LICENSE-GPL.txt).
+- Orchard filesystem libraries (vfs, partition, hfsplus, apfs, decmpfs):
+  MIT OR Apache-2.0 (LICENSE-MIT.txt, LICENSE-APACHE.txt).
+
+
+WinFsp
+------
+WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos
+https://github.com/winfsp/winfsp
+
+License: GNU General Public License version 3, with the WinFsp FLOSS
+exception. Orchard uses WinFsp under the FLOSS exception. Orchard Setup
+installs the unmodified WinFsp installer (winfsp-2.2.26323.msi) from
+https://github.com/winfsp/winfsp/releases/tag/v2.2. WinFsp source code is
+available at the address above.
+
+
+Rust crates
+-----------
+Orchard binaries include these Rust crates (and their dependencies). Each
+crate's license text is in its source package on https://crates.io.
+
+Crate                  License                          Source
+---------------------  -------------------------------  ----------------------------------------------
+winfsp, winfsp-sys     GPL-3.0                          https://github.com/SnowflakePowered/winfsp-rs
+tauri (and plugins)    Apache-2.0 OR MIT                https://github.com/tauri-apps/tauri
+windows, windows-sys   MIT OR Apache-2.0                https://github.com/microsoft/windows-rs
+windows-service        MIT OR Apache-2.0                https://github.com/mullvad/windows-service-rs
+serde, serde_json      MIT OR Apache-2.0                https://github.com/serde-rs
+thiserror              MIT OR Apache-2.0                https://github.com/dtolnay/thiserror
+flate2                 MIT OR Apache-2.0                https://github.com/rust-lang/flate2-rs
+miniz_oxide            MIT OR Zlib OR Apache-2.0        https://github.com/Frommi/miniz_oxide
+lzvn                   Apache-2.0                       https://crates.io/crates/lzvn
+lzfse_rust             MIT OR Apache-2.0                https://crates.io/crates/lzfse_rust
+fs-mac-unicode         MIT AND Unicode-3.0              https://crates.io/crates/fs-mac-unicode
+unicode-normalization  (MIT OR Apache-2.0) AND          https://github.com/unicode-rs/unicode-normalization
+                       Unicode-3.0
+caseless               MIT                              https://github.com/unicode-rs/rust-caseless
+
+This list names the main crates. A complete, generated list of every crate in
+each release binary will replace it (tracked as a release follow-up).
+
+
+Unicode data
+------------
+Some crates above include data from the Unicode Character Database.
+Copyright (C) 1991-2025 Unicode, Inc. Licensed under the Unicode License v3
+(https://www.unicode.org/license.txt).
+
+
+Trademarks
+----------
+Orchard is an independent project. It is not affiliated with Apple Inc.
+Mac, APFS and macOS are trademarks of Apple Inc.

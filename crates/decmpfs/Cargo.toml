@@ -1,0 +1,17 @@
+[package]
+name = "macmount-decmpfs"
+description = "decmpfs (Apple transparent file compression) decoding shared by the HFS+ and APFS readers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+macmount-vfs = { path = "../vfs" }
+# zlib (types 3/4). MIT OR Apache-2.0.
+flate2 = "1"
+# LZVN (types 7/8). Apache-2.0, no unsafe code.
+lzvn = "0.1.1"
+# LZFSE (types 11/12). MIT OR Apache-2.0.
+lzfse_rust = "0.2.1"
