@@ -1,0 +1,261 @@
+{
+  "image": "hfsx-cs",
+  "engine": "hfsplus",
+  "kind": "crash",
+  "seed": 42,
+  "message": "Found 2026-12-01 (seed 42): crash after a journal commit, before its checkpoint; open_writable replayed the journal, then unmount() with no change left the unmounted bit clear (attributes 0x80002000). Fixed in the writer the same day; kept as a regression. Cuts cover the whole log with all three cache strategies.",
+  "trace": [
+    {
+      "op": "set_len",
+      "path": [
+        "MiXeD-Case.TXT"
+      ],
+      "len": 0
+    },
+    {
+      "op": "unmount"
+    }
+  ],
+  "cuts": [
+    {
+      "at": 7,
+      "strategy": 0,
+      "seed": 1000
+    },
+    {
+      "at": 89478492,
+      "strategy": 1,
+      "seed": 1001
+    },
+    {
+      "at": 178956977,
+      "strategy": 2,
+      "seed": 1002
+    },
+    {
+      "at": 268435463,
+      "strategy": 0,
+      "seed": 1003
+    },
+    {
+      "at": 357913948,
+      "strategy": 1,
+      "seed": 1004
+    },
+    {
+      "at": 447392433,
+      "strategy": 2,
+      "seed": 1005
+    },
+    {
+      "at": 536870919,
+      "strategy": 0,
+      "seed": 1006
+    },
+    {
+      "at": 626349404,
+      "strategy": 1,
+      "seed": 1007
+    },
+    {
+      "at": 715827889,
+      "strategy": 2,
+      "seed": 1008
+    },
+    {
+      "at": 805306375,
+      "strategy": 0,
+      "seed": 1009
+    },
+    {
+      "at": 894784860,
+      "strategy": 1,
+      "seed": 1010
+    },
+    {
+      "at": 984263345,
+      "strategy": 2,
+      "seed": 1011
+    },
+    {
+      "at": 1073741831,
+      "strategy": 0,
+      "seed": 1012
+    },
+    {
+      "at": 1163220316,
+      "strategy": 1,
+      "seed": 1013
+    },
+    {
+      "at": 1252698801,
+      "strategy": 2,
+      "seed": 1014
+    },
+    {
+      "at": 1342177287,
+      "strategy": 0,
+      "seed": 1015
+    },
+    {
+      "at": 1431655772,
+      "strategy": 1,
+      "seed": 1016
+    },
+    {
+      "at": 1521134257,
+      "strategy": 2,
+      "seed": 1017
+    },
+    {
+      "at": 1610612743,
+      "strategy": 0,
+      "seed": 1018
+    },
+    {
+      "at": 1700091228,
+      "strategy": 1,
+      "seed": 1019
+    },
+    {
+      "at": 1789569713,
+      "strategy": 2,
+      "seed": 1020
+    },
+    {
+      "at": 1879048199,
+      "strategy": 0,
+      "seed": 1021
+    },
+    {
+      "at": 1968526684,
+      "strategy": 1,
+      "seed": 1022
+    },
+    {
+      "at": 2058005169,
+      "strategy": 2,
+      "seed": 1023
+    },
+    {
+      "at": 2147483655,
+      "strategy": 0,
+      "seed": 1024
+    },
+    {
+      "at": 2236962140,
+      "strategy": 1,
+      "seed": 1025
+    },
+    {
+      "at": 2326440625,
+      "strategy": 2,
+      "seed": 1026
+    },
+    {
+      "at": 2415919111,
+      "strategy": 0,
+      "seed": 1027
+    },
+    {
+      "at": 2505397596,
+      "strategy": 1,
+      "seed": 1028
+    },
+    {
+      "at": 2594876081,
+      "strategy": 2,
+      "seed": 1029
+    },
+    {
+      "at": 2684354567,
+      "strategy": 0,
+      "seed": 1030
+    },
+    {
+      "at": 2773833052,
+      "strategy": 1,
+      "seed": 1031
+    },
+    {
+      "at": 2863311537,
+      "strategy": 2,
+      "seed": 1032
+    },
+    {
+      "at": 2952790023,
+      "strategy": 0,
+      "seed": 1033
+    },
+    {
+      "at": 3042268508,
+      "strategy": 1,
+      "seed": 1034
+    },
+    {
+      "at": 3131746993,
+      "strategy": 2,
+      "seed": 1035
+    },
+    {
+      "at": 3221225479,
+      "strategy": 0,
+      "seed": 1036
+    },
+    {
+      "at": 3310703964,
+      "strategy": 1,
+      "seed": 1037
+    },
+    {
+      "at": 3400182449,
+      "strategy": 2,
+      "seed": 1038
+    },
+    {
+      "at": 3489660935,
+      "strategy": 0,
+      "seed": 1039
+    },
+    {
+      "at": 3579139420,
+      "strategy": 1,
+      "seed": 1040
+    },
+    {
+      "at": 3668617905,
+      "strategy": 2,
+      "seed": 1041
+    },
+    {
+      "at": 3758096391,
+      "strategy": 0,
+      "seed": 1042
+    },
+    {
+      "at": 3847574876,
+      "strategy": 1,
+      "seed": 1043
+    },
+    {
+      "at": 3937053361,
+      "strategy": 2,
+      "seed": 1044
+    },
+    {
+      "at": 4026531847,
+      "strategy": 0,
+      "seed": 1045
+    },
+    {
+      "at": 4116010332,
+      "strategy": 1,
+      "seed": 1046
+    },
+    {
+      "at": 4205488817,
+      "strategy": 2,
+      "seed": 1047
+    }
+  ]
+}

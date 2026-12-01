@@ -1,6 +1,6 @@
 [package]
 name = "orchardfs-winmount"
-description = "Mount a read-only Orchard filesystem as a Windows drive with WinFsp"
+description = "Mount an Orchard filesystem as a Windows drive with WinFsp"
 version.workspace = true
 edition.workspace = true
 license = "GPL-3.0-or-later"
@@ -24,6 +24,8 @@ winfsp = { version = "0.13.2", default-features = false, features = ["delayload"
 
 [dev-dependencies]
 orchardfs-engine = { path = "../engine" }
+orchardfs-hfsplus = { path = "../hfsplus" }
+orchardfs-partition = { path = "../partition" }
 proptest = "1.7"
 sha2 = "0.10.9"
 serde_json = "1.0.145"

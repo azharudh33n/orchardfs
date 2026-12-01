@@ -167,10 +167,57 @@ pub fn from_windows(win: &str) -> String {
     chars.into_iter().collect()
 }
 
+/// Why a Windows name can't become a Mac name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameError {
+    /// Empty, `.` or `..`.
+    Reserved,
+    /// Maps back to a character a Mac (POSIX) name can't hold: `/` (from
+    /// U+F02F) or NUL (from U+F000).
+    Unrepresentable,
+}
+
+/// Mac name for a new file, folder or rename target named `win` in
+/// Windows: [`from_windows`], refusing names that cannot exist on a Mac
+/// volume. The file system converts the result to its on-disk form (NFD,
+/// length limits).
+pub fn new_mac_name(win: &str) -> Result<String, NameError> {
+    let mac = from_windows(win);
+    if mac.is_empty() || mac == "." || mac == ".." {
+        return Err(NameError::Reserved);
+    }
+    if mac.contains(['/', '\0']) {
+        return Err(NameError::Unrepresentable);
+    }
+    Ok(mac)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn new_names_map_back_and_refuse_what_a_mac_cannot_store() {
+        assert_eq!(new_mac_name("report.docx"), Ok("report.docx".into()));
+        assert_eq!(new_mac_name("a\u{F03A}b"), Ok("a:b".into()));
+        assert_eq!(new_mac_name("what\u{F03F}\u{F02E}"), Ok("what?.".into()));
+        assert_eq!(new_mac_name("CO\u{F04E}.txt"), Ok("CON.txt".into()));
+        assert_eq!(new_mac_name("~$doc.docx"), Ok("~$doc.docx".into()));
+        assert_eq!(new_mac_name("caf\u{e9}"), Ok("caf\u{e9}".into()));
+        for bad in ["", ".", ".."] {
+            assert_eq!(new_mac_name(bad), Err(NameError::Reserved), "{bad:?}");
+        }
+        for bad in ["a\u{F02F}b", "\u{F000}", "x\u{F000}y"] {
+            assert_eq!(
+                new_mac_name(bad),
+                Err(NameError::Unrepresentable),
+                "{bad:?}"
+            );
+        }
+        // A name that lists as `..\u{F02E}` ("..." on the Mac) is fine.
+        assert_eq!(new_mac_name("..\u{F02E}"), Ok("...".into()));
+    }
 
     #[test]
     fn examples() {

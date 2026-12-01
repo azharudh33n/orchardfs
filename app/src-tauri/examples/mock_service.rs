@@ -11,6 +11,14 @@
 //! `--hotplug N` plugs the USB stick in and out every N seconds.
 //! The locked volume "Backups" unlocks with the password `orchard`.
 //! Stop the process to see the "service not running" state.
+//!
+//! With an installed Orchard service running, serve another pipe and point a
+//! debug build of the app at it: set `ORCHARD_PIPE=\\.\pipe\orchard-mock` for both.
+//!
+//! Write access follows the `allow_writing` setting (off at start). The HFS+
+//! volumes "Photos 2014" and "Media" can be mounted writable; APFS volumes
+//! carry a write refusal. Unmounting or ejecting a writable volume takes two
+//! seconds, as if it were flushing changes.
 
 use std::fs::File;
 use std::io::BufReader;
@@ -34,6 +42,10 @@ use windows_sys::Win32::System::Pipes::{
 const GB: u64 = 1_000_000_000;
 /// The one password the mock accepts for the locked volume.
 const MOCK_PASSWORD: &str = "orchard";
+/// What the service says about APFS volumes until APFS writing exists.
+const APFS_REFUSAL: &str = "APFS writing is not supported yet.";
+/// How long the mock pretends to flush a writable volume.
+const FLUSH: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct Mock {
@@ -74,8 +86,9 @@ impl Mock {
         ('M'..='Z').find(|c| !used.contains(c)).unwrap_or('Z')
     }
 
-    fn mount(&mut self, id: &str, letter: Option<char>) -> Response {
+    fn mount(&mut self, id: &str, letter: Option<char>, writable: bool) -> Response {
         let letter = letter.unwrap_or_else(|| self.free_letter());
+        let allow_writing = self.settings.allow_writing;
         let Some(v) = self.volume_mut(id) else {
             return error("No such volume.");
         };
@@ -83,8 +96,16 @@ impl Mock {
             VolumeState::Mounted { .. } => return error("The volume is already mounted."),
             VolumeState::Locked => return error("Unlock the volume first."),
             VolumeState::Unavailable { reason } => return error(reason.clone()),
-            VolumeState::Unmounted => v.state = VolumeState::Mounted { letter },
+            VolumeState::Unmounted => {}
         }
+        if writable && !allow_writing {
+            return error("Writing to Mac drives is turned off in Settings.");
+        }
+        if let (true, Some(reason)) = (writable, &v.write_refusal) {
+            return error(format!("Can't write to {}: {reason}", v.name));
+        }
+        v.state = VolumeState::Mounted { letter };
+        v.writable = writable;
         self.broadcast(Event::Mounted {
             volume_id: id.into(),
             letter,
@@ -104,7 +125,7 @@ impl Mock {
             return Response::WrongPassword;
         }
         v.state = VolumeState::Unmounted;
-        self.mount(id, letter)
+        self.mount(id, letter, false)
     }
 
     fn unmount(&mut self, id: &str) -> Response {
@@ -115,11 +136,28 @@ impl Mock {
             return error("The volume is not mounted.");
         }
         v.state = VolumeState::Unmounted;
+        v.writable = false;
         self.broadcast(Event::Unmounted {
             volume_id: id.into(),
         });
         self.changed();
         Response::Ok
+    }
+
+    /// Whether this request flushes a writable volume (unmount or eject).
+    fn flushes(&self, req: &Request) -> bool {
+        let writable = |v: &Volume| matches!(v.state, VolumeState::Mounted { .. }) && v.writable;
+        let mut volumes = self
+            .disks
+            .iter()
+            .flat_map(|d| d.volumes.iter().map(move |v| (d.id.as_str(), v)));
+        match req {
+            Request::Unmount { volume_id } => {
+                volumes.any(|(_, v)| &v.id == volume_id && writable(v))
+            }
+            Request::Eject { disk_id } => volumes.any(|(d, v)| d == disk_id && writable(v)),
+            _ => false,
+        }
     }
 
     fn eject(&mut self, disk_id: &str) -> Response {
@@ -148,7 +186,7 @@ impl Mock {
         self.changed();
         if self.settings.auto_mount {
             for id in ids {
-                self.mount(&id, None);
+                self.mount(&id, None, false);
             }
         }
     }
@@ -180,6 +218,8 @@ fn ssd() -> Disk {
                 free_bytes: free,
                 encrypted: false,
                 state: VolumeState::Mounted { letter: 'M' },
+                writable: false,
+                write_refusal: Some(APFS_REFUSAL.into()),
             },
             Volume {
                 id: "disk2/p2/v1".into(),
@@ -189,6 +229,8 @@ fn ssd() -> Disk {
                 free_bytes: free,
                 encrypted: false,
                 state: VolumeState::Unmounted,
+                writable: false,
+                write_refusal: Some(APFS_REFUSAL.into()),
             },
         ],
     }
@@ -215,6 +257,8 @@ fn usb_stick(mounted: bool) -> Disk {
             } else {
                 VolumeState::Unmounted
             },
+            writable: false,
+            write_refusal: None,
         }],
     }
 }
@@ -233,13 +277,26 @@ fn passport() -> Disk {
                 id: "disk4/p2/v0".into(),
                 name: "Backups".into(),
                 fs: FsKind::Apfs,
-                size_bytes: 1_500 * GB,
+                size_bytes: 1_200 * GB,
                 free_bytes: 410 * GB,
                 encrypted: true,
                 state: VolumeState::Locked,
+                writable: false,
+                write_refusal: Some(APFS_REFUSAL.into()),
             },
             Volume {
                 id: "disk4/p3/v0".into(),
+                name: "Media".into(),
+                fs: FsKind::HfsPlus,
+                size_bytes: 300 * GB,
+                free_bytes: 96 * GB,
+                encrypted: false,
+                state: VolumeState::Unmounted,
+                writable: false,
+                write_refusal: None,
+            },
+            Volume {
+                id: "disk4/p4/v0".into(),
                 name: "Old Mac".into(),
                 fs: FsKind::Hfsx,
                 size_bytes: 500 * GB,
@@ -250,12 +307,19 @@ fn passport() -> Disk {
                         "The volume's catalog is damaged. Repair it with Disk Utility on a Mac."
                             .into(),
                 },
+                writable: false,
+                write_refusal: None,
             },
         ],
     }
 }
 
 fn handle(shared: &Shared, req: Request) -> Response {
+    // Pretend to flush writable volumes, without holding the lock.
+    if shared.lock().unwrap().flushes(&req) {
+        println!("   flushing writable volume");
+        thread::sleep(FLUSH);
+    }
     let mut m = shared.lock().unwrap();
     match req {
         Request::Hello { protocol } if protocol == PROTOCOL_VERSION => Response::Hello {
@@ -266,7 +330,11 @@ fn handle(shared: &Shared, req: Request) -> Response {
         Request::ListDisks => Response::Disks {
             disks: m.disks.clone(),
         },
-        Request::Mount { volume_id, letter } => m.mount(&volume_id, letter),
+        Request::Mount {
+            volume_id,
+            letter,
+            writable,
+        } => m.mount(&volume_id, letter, writable),
         Request::Unmount { volume_id } => m.unmount(&volume_id),
         Request::Unlock {
             volume_id,
@@ -312,8 +380,12 @@ fn serve_client(shared: Shared, pipe: File) -> std::io::Result<()> {
     Ok(())
 }
 
+fn pipe_name() -> String {
+    std::env::var("ORCHARD_PIPE").unwrap_or_else(|_| PIPE_NAME.to_string())
+}
+
 fn create_instance() -> File {
-    let name: Vec<u16> = PIPE_NAME.encode_utf16().chain(Some(0)).collect();
+    let name: Vec<u16> = pipe_name().encode_utf16().chain(Some(0)).collect();
     // SAFETY: valid NUL-terminated name; default security; checked below.
     let h = unsafe {
         CreateNamedPipeW(
@@ -367,7 +439,8 @@ fn main() {
     }
 
     println!(
-        "mock Orchard service on {PIPE_NAME} ({} disks)",
+        "mock Orchard service on {} ({} disks)",
+        pipe_name(),
         shared.lock().unwrap().disks.len()
     );
     loop {

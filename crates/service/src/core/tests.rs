@@ -5,12 +5,63 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::{mpsc, Mutex};
 
-use orchardfs_vfs::{DirEntry, Metadata, NodeId, Result as VfsResult, VolumeInfo};
+use orchardfs_vfs::{DirEntry, Metadata, NodeId, Result as VfsResult, SetAttributes, VolumeInfo};
 
 use super::*;
 
+/// What writable fake volumes were asked to do ("sync <id>", "unmount <id>").
+type WriteLog = Arc<Mutex<Vec<String>>>;
+
 struct FakeFs {
     uuid: Option<[u8; 16]>,
+    /// Name in the write log.
+    id: String,
+    log: WriteLog,
+}
+
+impl FakeFs {
+    fn new(uuid: u8) -> Self {
+        Self {
+            uuid: Some([uuid; 16]),
+            id: String::new(),
+            log: WriteLog::default(),
+        }
+    }
+}
+
+impl FilesystemMut for FakeFs {
+    fn create_file(&self, _: NodeId, _: &str) -> VfsResult<DirEntry> {
+        Err(orchardfs_vfs::Error::Unsupported("fake".into()))
+    }
+    fn create_dir(&self, _: NodeId, _: &str) -> VfsResult<DirEntry> {
+        Err(orchardfs_vfs::Error::Unsupported("fake".into()))
+    }
+    fn write(&self, _: NodeId, _: u64, _: &[u8]) -> VfsResult<usize> {
+        Err(orchardfs_vfs::Error::Unsupported("fake".into()))
+    }
+    fn set_len(&self, _: NodeId, _: u64) -> VfsResult<()> {
+        Ok(())
+    }
+    fn remove(&self, _: NodeId, _: &str) -> VfsResult<()> {
+        Ok(())
+    }
+    fn rename(&self, _: NodeId, _: &str, _: NodeId, _: &str, _: bool) -> VfsResult<()> {
+        Ok(())
+    }
+    fn set_attributes(&self, _: NodeId, _: &SetAttributes) -> VfsResult<()> {
+        Ok(())
+    }
+    fn sync(&self) -> VfsResult<()> {
+        self.log.lock().unwrap().push(format!("sync {}", self.id));
+        Ok(())
+    }
+    fn unmount(&self) -> VfsResult<()> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("unmount {}", self.id));
+        Ok(())
+    }
 }
 
 impl Filesystem for FakeFs {
@@ -76,6 +127,19 @@ struct Os {
     our_icons: BTreeSet<char>,
     icons_fail: bool,
     policy_denied: bool,
+    write_policy_denied: bool,
+    /// Letters mounted writable.
+    writable: BTreeSet<char>,
+    /// `open_writable` calls: (source, id suffix).
+    opened: Vec<(DiskSource, String)>,
+    /// `open_writable` fails with this.
+    open_fails: Option<String>,
+    /// `mount` fails.
+    mount_fails: bool,
+    /// `reopen_volume` calls (id suffixes).
+    reopened: Vec<String>,
+    /// Shared by every writable fake volume.
+    log: WriteLog,
 }
 
 /// The unlock side of the fake OS (used from the unlock thread, so `Send`).
@@ -89,10 +153,12 @@ struct UnlockFake {
 struct FakePlatform(Rc<RefCell<Os>>, Arc<Mutex<UnlockFake>>);
 
 /// Unmounts itself from the fake OS when dropped.
-struct FakeMount(Rc<RefCell<Os>>, char);
+struct FakeMount(Rc<RefCell<Os>>, char, Option<Arc<dyn FilesystemMut>>);
 impl Drop for FakeMount {
     fn drop(&mut self) {
-        self.0.borrow_mut().mounted.remove(&self.1);
+        let mut os = self.0.borrow_mut();
+        os.mounted.remove(&self.1);
+        os.writable.remove(&self.1);
     }
 }
 
@@ -109,19 +175,77 @@ impl Platform for FakePlatform {
 
     fn mount(
         &mut self,
-        _fs: Arc<dyn Filesystem>,
+        fs: MountFs,
         letter: char,
         label: &str,
         show_hidden: bool,
         owner: Option<&str>,
     ) -> std::result::Result<FakeMount, String> {
         let mut os = self.0.borrow_mut();
+        if os.mount_fails {
+            return Err("WinFsp mount failed".into());
+        }
         assert!(!os.mounted.contains_key(&letter) && !os.used.contains(&letter));
         os.mounted.insert(
             letter,
             (label.to_string(), show_hidden, owner.map(str::to_string)),
         );
-        Ok(FakeMount(self.0.clone(), letter))
+        let rw = match fs {
+            MountFs::ReadOnly(_) => None,
+            MountFs::Writable(rw) => {
+                os.writable.insert(letter);
+                Some(rw)
+            }
+        };
+        Ok(FakeMount(self.0.clone(), letter, rw))
+    }
+
+    fn open_writable(
+        &mut self,
+        source: &DiskSource,
+        id_suffix: &str,
+    ) -> std::result::Result<Arc<dyn FilesystemMut>, String> {
+        let mut os = self.0.borrow_mut();
+        os.opened.push((source.clone(), id_suffix.to_string()));
+        if let Some(e) = &os.open_fails {
+            return Err(e.clone());
+        }
+        Ok(Arc::new(FakeFs {
+            uuid: None,
+            id: id_suffix.to_string(),
+            log: os.log.clone(),
+        }))
+    }
+
+    fn sync_mount(&self, mount: &FakeMount) -> std::result::Result<(), String> {
+        match &mount.2 {
+            Some(rw) => rw.sync().map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
+    }
+
+    fn close_mount(&mut self, mount: FakeMount) -> std::result::Result<(), String> {
+        // As the real one: the drive letter goes first, then the volume
+        // is closed.
+        let rw = mount.2.clone();
+        drop(mount);
+        match rw {
+            Some(rw) => rw.unmount().map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
+    }
+
+    fn reopen_volume(
+        &self,
+        _device: &Arc<dyn BlockDevice>,
+        id_suffix: &str,
+    ) -> std::result::Result<Arc<dyn Filesystem>, String> {
+        self.0.borrow_mut().reopened.push(id_suffix.to_string());
+        Ok(Arc::new(FakeFs::new(1)))
+    }
+
+    fn removable_write_denied(&self) -> bool {
+        self.0.borrow().write_policy_denied
     }
 
     fn drive_icon_exists(&self, letter: char) -> bool {
@@ -174,10 +298,9 @@ fn readable(suffix: &str, name: &str, uuid: u8) -> OpenedVolume {
         size: 100,
         free: 10,
         encrypted: false,
-        fs: Some(Arc::new(FakeFs {
-            uuid: Some([uuid; 16]),
-        })),
+        fs: Some(Arc::new(FakeFs::new(uuid))),
         unavailable_reason: None,
+        write_refusal: None,
     }
 }
 
@@ -191,6 +314,7 @@ fn encrypted(suffix: &str) -> OpenedVolume {
         encrypted: true,
         fs: None,
         unavailable_reason: Some(orchardfs_engine::LOCKED_REASON.into()),
+        write_refusal: Some(orchardfs_engine::APFS_WRITE_REFUSAL.into()),
     }
 }
 
@@ -204,6 +328,7 @@ fn broken(suffix: &str) -> OpenedVolume {
         encrypted: false,
         fs: None,
         unavailable_reason: Some("corrupt".into()),
+        write_refusal: Some("the volume can't be read".into()),
     }
 }
 
@@ -216,6 +341,7 @@ fn disk(id: &str, volumes: Vec<OpenedVolume>) -> NewDisk {
         model: "ACME".into(),
         size: 1 << 20,
         removable: true,
+        image: None,
         device: Arc::new(NullDevice),
         volumes,
     }
@@ -369,6 +495,7 @@ fn auto_mount_off_mounts_nothing_and_setting_persists() {
         auto_mount: false,
         notify_on_mount: true,
         show_hidden_files: true,
+        allow_writing: false,
     };
     assert_eq!(
         core.handle(
@@ -395,6 +522,7 @@ fn auto_mount_off_mounts_nothing_and_setting_persists() {
             Request::Mount {
                 volume_id: "disk3/p1".into(),
                 letter: Some('m'),
+                writable: false,
             },
             &alice()
         ),
@@ -487,7 +615,9 @@ fn letters_are_chosen_low_first_skipping_mapped_letters() {
     );
     // An explicitly requested mapped letter is refused.
     core.unmount("disk3/p1", &alice()).unwrap();
-    assert!(core.mount("disk3/p1", Some('D'), Some(&alice())).is_err());
+    assert!(core
+        .mount("disk3/p1", Some('D'), Some(&alice()), false)
+        .is_err());
 }
 
 #[test]
@@ -495,7 +625,7 @@ fn volume_gets_its_previous_letter_back() {
     let fx = Fixture::new("stable");
     let mut core = fx.core();
     core.add_disk(disk("disk3", vec![readable("p1", "A", 7)]), false);
-    core.mount("disk3/p1", Some('Q'), None).unwrap();
+    core.mount("disk3/p1", Some('Q'), None, false).unwrap();
     core.remove_disk("disk3");
 
     // Next arrival (even after a restart) prefers Q over the lowest letter.
@@ -603,6 +733,7 @@ fn mount_errors() {
     let mount = |id: &str| Request::Mount {
         volume_id: id.into(),
         letter: None,
+        writable: false,
     };
     assert!(err(core.handle(mount("disk3/p1"), &alice())).contains("already mounted at D:"));
     assert!(err(core.handle(mount("disk3/p2"), &alice())).contains("unlock"));
@@ -649,7 +780,13 @@ fn unlock_paths() {
     );
     assert_eq!(states(&core)[0].1, VolumeState::Locked);
 
-    fx.unlock().result = Some(|| Ok(Arc::new(FakeFs { uuid: None })));
+    fx.unlock().result = Some(|| {
+        Ok(Arc::new(FakeFs {
+            uuid: None,
+            id: String::new(),
+            log: WriteLog::default(),
+        }))
+    });
     assert_eq!(core.handle(unlock("disk3/p1/v1"), &alice()), Response::Ok);
     assert_eq!(states(&core)[0].1, VolumeState::Mounted { letter: 'K' });
 
@@ -665,7 +802,13 @@ fn unlocked_volume_is_owner_only_and_relocks_on_unmount() {
     let fx = Fixture::new("owner");
     let mut core = fx.core();
     core.add_disk(disk("disk3", vec![encrypted("p1/v1")]), true);
-    fx.unlock().result = Some(|| Ok(Arc::new(FakeFs { uuid: None })));
+    fx.unlock().result = Some(|| {
+        Ok(Arc::new(FakeFs {
+            uuid: None,
+            id: String::new(),
+            log: WriteLog::default(),
+        }))
+    });
     let unlock = Request::Unlock {
         volume_id: "disk3/p1/v1".into(),
         password: "pw".into(),
@@ -694,6 +837,7 @@ fn unlocked_volume_is_owner_only_and_relocks_on_unmount() {
     let mount = Request::Mount {
         volume_id: "disk3/p1/v1".into(),
         letter: None,
+        writable: false,
     };
     assert!(matches!(core.handle(mount, &bob()), Response::Error { .. }));
     assert!(fx.os().mounted.is_empty());
@@ -711,7 +855,13 @@ fn failed_mount_after_unlock_relocks() {
     fx.os().used.insert('K');
     let mut core = fx.core();
     core.add_disk(disk("disk3", vec![encrypted("p1/v1")]), true);
-    fx.unlock().result = Some(|| Ok(Arc::new(FakeFs { uuid: None })));
+    fx.unlock().result = Some(|| {
+        Ok(Arc::new(FakeFs {
+            uuid: None,
+            id: String::new(),
+            log: WriteLog::default(),
+        }))
+    });
     let resp = core.handle(
         Request::Unlock {
             volume_id: "disk3/p1/v1".into(),
@@ -737,7 +887,11 @@ fn one_unlock_at_a_time_and_stale_results_are_dropped() {
     // The disk is replaced while the password is checked.
     core.remove_disk("disk3");
     core.add_disk(disk("disk3", vec![encrypted("p1/v1")]), true);
-    let fs: Arc<dyn Filesystem> = Arc::new(FakeFs { uuid: None });
+    let fs: Arc<dyn Filesystem> = Arc::new(FakeFs {
+        uuid: None,
+        id: String::new(),
+        log: WriteLog::default(),
+    });
     let resp = core.finish_unlock(job, Ok(fs), None, &alice());
     assert!(matches!(resp, Response::Error { .. }), "{resp:?}");
     assert_eq!(states(&core)[0].1, VolumeState::Locked);
@@ -765,7 +919,7 @@ fn removable_storage_policy_blocks_physical_disks() {
     );
     assert!(fx.os().mounted.is_empty());
     assert_eq!(
-        core.mount("disk3/p1", None, Some(&alice())),
+        core.mount("disk3/p1", None, Some(&alice()), false),
         Err(POLICY_REASON.into())
     );
     assert!(core.begin_unlock("disk3/p2").is_err());
@@ -775,7 +929,7 @@ fn removable_storage_policy_blocks_physical_disks() {
     core.add_disk(disk("disk4", vec![readable("p1", "B", 2)]), false);
     fx.os().policy_denied = true;
     assert_eq!(
-        core.mount("disk4/p1", None, Some(&alice())),
+        core.mount("disk4/p1", None, Some(&alice()), false),
         Err(POLICY_REASON.into())
     );
 
@@ -865,3 +1019,5 @@ fn encrypted_volume_that_cannot_be_unlocked_is_unavailable() {
         }
     );
 }
+
+mod writing;

@@ -50,6 +50,7 @@
   --dialog-stroke: rgba(0, 0, 0, 0.0578);
   --input-focus-bg: #FFFFFF;
   --smoke: rgba(0, 0, 0, 0.3);
+  --badge-stroke: rgba(0, 0, 0, 0.16);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -92,6 +93,7 @@
     --dialog-stroke: rgba(117, 117, 117, 0.4);
     --input-focus-bg: rgba(30, 30, 30, 0.7);
     --smoke: rgba(0, 0, 0, 0.4);
+    --badge-stroke: rgba(255, 255, 255, 0.2);
   }
 }
 
@@ -392,11 +394,12 @@ a { color: var(--accent-text); }
 .vol-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vol-fs { flex: none; font: 12px/16px var(--font-small); color: var(--text-2); }
 
-.vol-state { display: flex; flex-wrap: wrap; align-items: center; column-gap: 16px; row-gap: 4px; }
+.vol-state { display: flex; flex-wrap: wrap; align-items: center; column-gap: 16px; row-gap: 6px; }
 .state-text { color: var(--text-1); }
 .usage .caption { white-space: nowrap; }
 
-.usage { display: flex; align-items: center; gap: 10px; }
+/* In a narrow row the caption goes under the bar (as in File Explorer) instead of under the buttons. */
+.usage { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-width: 0; }
 .bar {
   display: block;
   flex: none;
@@ -563,6 +566,101 @@ a { color: var(--accent-text); }
 }
 .dialog-footer .btn { min-width: 0; }
 
+/* ------------------------------------------------------------ write access */
+/* Read-only is the quiet default; Writable uses the caution colours, never the accent. */
+
+.state-group { display: inline-flex; align-items: center; gap: 8px; }
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--badge-stroke);
+  border-radius: 10px;
+  color: var(--text-2);
+  font: 12px/16px var(--font-small);
+  white-space: nowrap;
+}
+.badge .glyph { font-size: 12px; }
+.badge.writable {
+  border-color: transparent;
+  background: var(--caution-bg);
+  color: var(--caution);
+  font-weight: 600;
+}
+
+.vol-write { display: flex; align-items: center; min-height: 24px; }
+.vol-write .link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  text-decoration: none;
+}
+.vol-write .link-btn .label { text-decoration: underline; text-underline-offset: 2px; }
+.vol-write .link-btn:hover .label { text-decoration-thickness: 2px; }
+.vol-write .link-btn .glyph { font-size: 14px; }
+.vol-write .link-btn:disabled { color: var(--text-disabled); cursor: progress; }
+.vol-write .link-btn:disabled .label { text-decoration: none; }
+
+.write-note { display: flex; align-items: flex-start; gap: 6px; max-width: 60ch; }
+.write-note .glyph { font-size: 12px; line-height: 16px; }
+
+.btn .ring.small { width: 14px; height: 14px; border-width: 2px; margin: 0; }
+/* "Saving changes…" is status to read, not a dimmed control. */
+.btn:disabled:has(.ring) { color: var(--text-2); }
+
+/* Confirmation dialog body. */
+.confirm-body { display: grid; gap: 12px; max-width: 65ch; }
+.confirm-body p { color: var(--text-1); }
+.confirm-body .link-btn { justify-self: start; min-height: 24px; }
+
+.callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--card-stroke);
+  border-radius: var(--radius-control);
+  background: var(--caution-bg);
+}
+.callout > .glyph { flex: none; font-size: 16px; margin-top: 2px; color: var(--caution); }
+.callout strong { display: block; font-weight: 600; }
+
+/* Fluent CheckBox. */
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin-top: 4px;
+}
+.check[hidden] { display: none; }
+.check input {
+  appearance: none;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px; height: 20px;
+  margin: 0;
+  border: 1px solid var(--switch-off-stroke);
+  border-radius: var(--radius-control);
+  background: var(--control);
+  transition: background-color 120ms var(--ease-out);
+}
+.check input::after {
+  content: "\E73E";
+  font: 12px/1 var(--font-icons);
+  color: var(--on-accent);
+  opacity: 0;
+}
+.check input:hover { background: var(--control-hover); }
+.check input:checked { border-color: var(--accent); background: var(--accent); }
+.check input:checked:hover { background: var(--accent-hover); }
+.check input:checked::after { opacity: 1; }
+
 /* -------------------------------------------------------------- responsive */
 
 @media (max-width: 760px) {
@@ -589,4 +687,8 @@ a { color: var(--accent-text); }
   .bar-fill { background: Highlight; forced-color-adjust: none; }
   .nav-item[aria-current="page"]::before { background: Highlight; }
   .tile { border: 1px solid CanvasText; }
+  .badge, .callout { border: 1px solid CanvasText; }
+  .check input { border-color: CanvasText; forced-color-adjust: none; background: Canvas; }
+  .check input:checked { background: Highlight; border-color: Highlight; }
+  .check input::after { color: HighlightText; }
 }

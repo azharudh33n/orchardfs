@@ -8,7 +8,10 @@
 //! comparison (HFSX binary compare), file and directory hard links,
 //! symbolic links, extended attributes (inline and fork), resource fork and
 //! Finder info as attributes, decmpfs compression (zlib, LZVN, LZFSE), and
-//! in-memory journal replay. The device is never written.
+//! in-memory journal replay. [`HfsPlus`] never writes the device.
+//!
+//! Opt-in write support lives in the `write` module: [`HfsPlusMut`]
+//! (see [`HfsPlus::open_writable`], [`write_refusal`], [`check_volume`]).
 //!
 //! Node IDs are catalog node IDs (CNIDs). A hard link reports the CNID of
 //! the file or directory it points to, as `stat` does on macOS, so all
@@ -36,6 +39,7 @@ mod lru;
 mod unicode;
 mod volume;
 pub mod walk;
+mod write;
 
 #[cfg(test)]
 mod testimg;
@@ -50,6 +54,7 @@ use lru::Lru;
 use volume::{Extent, ForkData, VolumeHeader};
 
 pub use walk::walk;
+pub use write::{check_volume, write_refusal, HfsPlusMut};
 
 /// Folder holding the indirect nodes of file hard links.
 const PRIVATE_FILES_DIR: &str = "\0\0\0\0HFS+ Private Data";
@@ -193,29 +198,17 @@ impl HfsPlus {
             }
             None => (dev, raw_vh),
         };
-        let bs = vh.block_size;
-        let extents = BTree::open("extents", dev.clone(), Fork::inline(&vh.extents_file, bs))?;
-        let catalog_fork = Fork::build(&vh.catalog_file, bs, |start| {
-            find_overflow(&extents, CATALOG_FILE_ID, DATA_FORK, start)
-        })?;
-        let catalog = BTree::open("catalog", dev.clone(), catalog_fork)?;
-        let attributes = if vh.attributes_file.extents[0].count == 0 {
-            None
-        } else {
-            let opened = Fork::build(&vh.attributes_file, bs, |start| {
-                find_overflow(&extents, ATTRIBUTES_FILE_ID, DATA_FORK, start)
-            })
-            .and_then(|f| BTree::open("attributes", dev.clone(), f));
-            match opened {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    warnings.push(format!(
-                        "attributes file unusable, extended attributes hidden: {e}"
-                    ));
-                    None
-                }
-            }
-        };
+        Self::from_header(dev, vh, warnings)
+    }
+
+    /// Open the volume on `dev` with an already chosen volume header (no
+    /// journal replay).
+    fn from_header(
+        dev: Arc<dyn BlockDevice>,
+        vh: VolumeHeader,
+        mut warnings: Vec<String>,
+    ) -> Result<Self> {
+        let (extents, catalog, attributes) = Self::open_trees(&dev, &vh, &mut warnings)?;
         let case_sensitive = vh.is_hfsx() && catalog.key_compare_type == KEY_COMPARE_BINARY;
         let mut fs = Self {
             dev,
@@ -249,6 +242,55 @@ impl HfsPlus {
             }
         }
         Ok(fs)
+    }
+
+    /// Re-read the B-tree headers after the writer changed the volume, and
+    /// drop every cached node. Private folders and journal files never move.
+    pub(crate) fn reload(&mut self, vh: VolumeHeader) -> Result<()> {
+        let mut warnings = Vec::new();
+        let (extents, catalog, attributes) = Self::open_trees(&self.dev, &vh, &mut warnings)?;
+        if let Some(w) = warnings.into_iter().next() {
+            return Err(corrupt(w));
+        }
+        self.vh = vh;
+        self.extents = extents;
+        self.catalog = catalog;
+        self.attributes = attributes;
+        self.nodes = Mutex::new(Lru::new(NODE_CACHE));
+        self.chunks = ChunkCache::default();
+        Ok(())
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn open_trees(
+        dev: &Arc<dyn BlockDevice>,
+        vh: &VolumeHeader,
+        warnings: &mut Vec<String>,
+    ) -> Result<(BTree, BTree, Option<BTree>)> {
+        let bs = vh.block_size;
+        let extents = BTree::open("extents", dev.clone(), Fork::inline(&vh.extents_file, bs))?;
+        let catalog_fork = Fork::build(&vh.catalog_file, bs, |start| {
+            find_overflow(&extents, CATALOG_FILE_ID, DATA_FORK, start)
+        })?;
+        let catalog = BTree::open("catalog", dev.clone(), catalog_fork)?;
+        let attributes = if vh.attributes_file.extents[0].count == 0 {
+            None
+        } else {
+            let opened = Fork::build(&vh.attributes_file, bs, |start| {
+                find_overflow(&extents, ATTRIBUTES_FILE_ID, DATA_FORK, start)
+            })
+            .and_then(|f| BTree::open("attributes", dev.clone(), f));
+            match opened {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    warnings.push(format!(
+                        "attributes file unusable, extended attributes hidden: {e}"
+                    ));
+                    None
+                }
+            }
+        };
+        Ok((extents, catalog, attributes))
     }
 
     /// Problems found while opening (bad primary header, journal not

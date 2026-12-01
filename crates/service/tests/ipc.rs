@@ -16,11 +16,13 @@ use orchardfs_ipc::{
     read_message, write_message, Disk, Event, Request, Response, Settings, VolumeState, MAX_LINE,
     PROTOCOL_VERSION,
 };
-use orchardfs_service::core::{Core, Platform, UnlockError, Unlocker};
+use orchardfs_service::core::{
+    Core, DiskSource, MountFs, Platform, UnlockError, Unlocker, WRITING_OFF_REASON,
+};
 use orchardfs_service::store::Store;
 use orchardfs_service::worker::{self, Command, WorkerConfig};
 use orchardfs_service::{ipc_server, unlock};
-use orchardfs_vfs::{BlockDevice, Filesystem};
+use orchardfs_vfs::{BlockDevice, Filesystem, FilesystemMut};
 
 const PASSWORD: &str = "orchard-test-password";
 
@@ -41,7 +43,7 @@ impl Platform for FakePlatform {
     }
     fn mount(
         &mut self,
-        _fs: Arc<dyn Filesystem>,
+        _fs: MountFs,
         letter: char,
         _label: &str,
         _show_hidden: bool,
@@ -58,6 +60,25 @@ impl Platform for FakePlatform {
     }
     fn removable_storage_denied(&self) -> bool {
         false
+    }
+    fn removable_write_denied(&self) -> bool {
+        false
+    }
+    fn open_writable(&mut self, _: &DiskSource, _: &str) -> Result<Arc<dyn FilesystemMut>, String> {
+        Err("not in this test".into())
+    }
+    fn sync_mount(&self, _: &FakeMount) -> Result<(), String> {
+        Ok(())
+    }
+    fn close_mount(&mut self, _: FakeMount) -> Result<(), String> {
+        Ok(())
+    }
+    fn reopen_volume(
+        &self,
+        _: &Arc<dyn BlockDevice>,
+        _: &str,
+    ) -> Result<Arc<dyn Filesystem>, String> {
+        Err("not in this test".into())
     }
     fn set_drive_icon(&mut self, _: char, _: &str) -> io::Result<()> {
         Ok(())
@@ -222,6 +243,7 @@ fn ipc_round_trips() {
         auto_mount: false,
         notify_on_mount: false,
         show_hidden_files: true,
+        allow_writing: false,
     };
     assert_eq!(
         c.call(&Request::SetSettings {
@@ -250,10 +272,38 @@ fn ipc_round_trips() {
             volume_id: "img0/p1".into()
         }
     );
+
+    // Writing is off (the default): a writable mount is refused and the
+    // volume stays unmounted. Every volume reports why it can't be written.
+    assert_eq!(
+        c.call(&Request::Mount {
+            volume_id: "img0/p1".into(),
+            letter: None,
+            writable: true,
+        }),
+        Response::Error {
+            message: WRITING_OFF_REASON.into()
+        }
+    );
+    match c.call(&Request::ListDisks) {
+        Response::Disks { disks } => {
+            let all: Vec<_> = disks.iter().flat_map(|d| &d.volumes).collect();
+            assert_eq!(all[0].state, VolumeState::Unmounted);
+            assert!(all.iter().all(|v| !v.writable));
+            let apfs = all.iter().find(|v| v.id == locked).unwrap();
+            assert_eq!(
+                apfs.write_refusal.as_deref(),
+                Some(orchardfs_engine::APFS_WRITE_REFUSAL)
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+
     assert_eq!(
         c.call(&Request::Mount {
             volume_id: "img0/p1".into(),
             letter: Some('q'),
+            writable: false,
         }),
         Response::Ok
     );
@@ -273,7 +323,8 @@ fn ipc_round_trips() {
     assert!(matches!(
         c.call(&Request::Mount {
             volume_id: "nope".into(),
-            letter: None
+            letter: None,
+            writable: false,
         }),
         Response::Error { .. }
     ));

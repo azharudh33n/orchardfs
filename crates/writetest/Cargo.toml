@@ -1,0 +1,31 @@
+[package]
+name = "orchardfs-writetest"
+description = "Model-based, crash-consistency and macOS-oracle tests for Orchard write support"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# Run the harness against the HFS+ writer (`HfsPlus::open_writable`).
+# Without it only the in-crate reference filesystem is tested.
+hfsplus-write = []
+
+[dependencies]
+orchardfs-vfs = { path = "../vfs" }
+orchardfs-hfsplus = { path = "../hfsplus" }
+orchardfs-partition = { path = "../partition" }
+# TN1150 decomposition and case folding: the same tables the reader uses.
+fs-mac-unicode = "0.2"
+unicode-normalization = "0.1.24"
+proptest = "1.7"
+sha2 = "0.10.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.145"
+flate2 = "1.1"
+
+[[bin]]
+name = "orchard-writetest"
+path = "src/bin/orchard-writetest.rs"

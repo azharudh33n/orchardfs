@@ -4,8 +4,9 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
+use std::sync::Mutex;
 
-use orchardfs_vfs::BlockDevice;
+use orchardfs_vfs::{BlockDevice, WritableBlockDevice};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Ioctl::{
     PropertyStandardQuery, StorageDeviceProperty, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
@@ -13,7 +14,7 @@ use windows::Win32::System::Ioctl::{
 };
 use windows::Win32::System::IO::DeviceIoControl;
 
-use crate::aligned::{self, AlignedRead, MAX_CHUNK};
+use crate::aligned::{self, AlignedRead, AlignedWrite, MAX_CHUNK};
 
 const FILE_SHARE_READ: u32 = 0x1;
 const FILE_SHARE_WRITE: u32 = 0x2;
@@ -44,6 +45,53 @@ impl PhysicalDisk {
             .read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .open(disk_path(number))?;
+        Self::from_file(file, number)
+    }
+
+    pub fn number(&self) -> u32 {
+        self.number
+    }
+
+    /// Bytes per logical sector.
+    pub fn sector_size(&self) -> u32 {
+        self.sector_size
+    }
+
+    /// Open `\\.\PhysicalDrive{number}` for reading and writing
+    /// (`GENERIC_READ | GENERIC_WRITE`, sharing read and write).
+    ///
+    /// Refused (`ResourceBusy`) when Windows uses a volume on the disk: a
+    /// drive letter, a folder mount point or a mounted file system (see
+    /// [`crate::volumes`]). Exclusive use among Orchard's own mounts is the
+    /// caller's job: open one writable handle per disk, for one mount.
+    ///
+    /// Needs administrator rights. Never call this for a disk the user did
+    /// not choose to write to.
+    pub fn open_writable(number: u32) -> io::Result<WritablePhysicalDisk> {
+        let busy = crate::volumes::in_use_on(number, &crate::volumes::list_volumes()?);
+        if !busy.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                format!(
+                    "Windows is using a volume on disk {number} ({}); \
+                     it can't be opened for writing",
+                    busy.join(", ")
+                ),
+            ));
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(disk_path(number))?;
+        let disk = Self::from_file(file, number)?;
+        Ok(WritablePhysicalDisk {
+            disk,
+            write_lock: Mutex::new(()),
+        })
+    }
+
+    fn from_file(file: File, number: u32) -> io::Result<Self> {
         let (size, sector_size) = geometry(&file)?;
         if !sector_size.is_power_of_two() || !(512..=65536).contains(&sector_size) {
             return Err(io::Error::other(format!(
@@ -57,14 +105,89 @@ impl PhysicalDisk {
             sector_size,
         })
     }
+}
 
+/// A physical disk opened for reading and writing (see
+/// [`PhysicalDisk::open_writable`]). Implements [`WritableBlockDevice`]:
+/// reads and writes may have any offset and length. A write that covers a
+/// sector only partly reads that sector and writes it back whole; writes
+/// are serialized, so two writes into one sector never lose bytes, and
+/// they reach the disk in the order they were issued. [`flush`] calls
+/// `FlushFileBuffers`, which makes the disk empty its write cache.
+///
+/// [`flush`]: WritableBlockDevice::flush
+#[derive(Debug)]
+pub struct WritablePhysicalDisk {
+    disk: PhysicalDisk,
+    write_lock: Mutex<()>,
+}
+
+impl WritablePhysicalDisk {
     pub fn number(&self) -> u32 {
-        self.number
+        self.disk.number
     }
 
-    /// Bytes per logical sector.
     pub fn sector_size(&self) -> u32 {
-        self.sector_size
+        self.disk.sector_size
+    }
+}
+
+impl BlockDevice for WritablePhysicalDisk {
+    fn size(&self) -> u64 {
+        self.disk.size
+    }
+
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.disk.read_exact_at(offset, buf)
+    }
+}
+
+impl AlignedRead for WritablePhysicalDisk {
+    fn read_aligned(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.disk.read_aligned(offset, buf)
+    }
+}
+
+impl AlignedWrite for WritablePhysicalDisk {
+    fn write_aligned(&self, mut offset: u64, mut buf: &[u8]) -> io::Result<()> {
+        while !buf.is_empty() {
+            let n = self.disk.file.seek_write(buf, offset)?;
+            if n == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            buf = &buf[n..];
+            offset += n as u64;
+        }
+        Ok(())
+    }
+}
+
+impl WritableBlockDevice for WritablePhysicalDisk {
+    fn write_all_at(&self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        // A poisoned lock only means another write panicked; the disk
+        // itself is still consistent sector by sector.
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        aligned::write_at(
+            self,
+            self.disk.sector_size as usize,
+            MAX_CHUNK,
+            self.disk.size,
+            offset,
+            buf,
+        )
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // FlushFileBuffers: on a raw disk handle, the disk driver flushes
+        // the device's volatile write cache.
+        self.disk.file.sync_all()
     }
 }
 
@@ -151,7 +274,12 @@ pub fn list_disks() -> io::Result<Vec<DiskInfo>> {
 }
 
 /// Send an IOCTL with an optional input and return the output bytes.
-fn ioctl(file: &File, code: u32, input: Option<&[u8]>, out_len: usize) -> io::Result<Vec<u8>> {
+pub(crate) fn ioctl(
+    file: &File,
+    code: u32,
+    input: Option<&[u8]>,
+    out_len: usize,
+) -> io::Result<Vec<u8>> {
     let mut out = vec![0u8; out_len];
     let mut returned = 0u32;
     let handle = HANDLE(file.as_raw_handle());
@@ -176,7 +304,7 @@ fn ioctl(file: &File, code: u32, input: Option<&[u8]>, out_len: usize) -> io::Re
     Ok(out)
 }
 
-fn le_u32(b: &[u8], o: usize) -> Option<u32> {
+pub(crate) fn le_u32(b: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
 }
 

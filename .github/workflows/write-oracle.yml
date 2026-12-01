@@ -1,0 +1,140 @@
+name: write-oracle
+
+# Verification gate for HFS+ write support (org/08-write-support-plan.md,
+# Definition of Done items 1-3):
+#
+# * model: model-based random sequences and crash-cut simulation against
+#   the macOS-made fixtures (crates/writetest), on Linux.
+# * oracle: on macOS, fresh HFS+/HFSX images (journaled and not) are written
+#   by Orchard (crates/writetest export mode), then judged by Apple's own
+#   fsck_hfs and by mounting them and comparing every file with the model.
+#   Crash-cut images are judged the way a Mac would treat them; see
+#   scripts/write-oracle/run-oracle.sh for the method.
+#
+# Failing images are uploaded as artifacts.
+on:
+  push:
+    branches: [write-support]
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: Random sequences per image type on macOS
+        default: "300"
+      crash_every:
+        description: Export crash cuts every N sequences (0 = none)
+        default: "10"
+      crash_cuts:
+        description: Crash cuts per exported sequence
+        default: "3"
+      model_cases:
+        description: Model-based sequences per fixture (Linux job)
+        default: "1000"
+      crash_cases:
+        description: Crash cut points per fixture (Linux job)
+        default: "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: write-oracle-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+# Third-party actions are pinned by full commit SHA (the comment gives the
+# tag), as in ci.yml. The Rust version comes from rust-toolchain.toml.
+jobs:
+  model:
+    name: Model-based and crash tests (fixtures)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust (rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: cargo test (writetest, HFS+ writer)
+        env:
+          ORCHARD_WRITETEST_CASES: ${{ inputs.model_cases || '200' }}
+          ORCHARD_CRASH_CASES: ${{ inputs.crash_cases || '100' }}
+          ORCHARD_REPRO_DIR: ${{ runner.temp }}/repros
+        run: cargo test --release --locked -p orchardfs-writetest --features hfsplus-write -- --nocapture
+
+      - name: Upload repros
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: writetest-repros
+          path: ${{ runner.temp }}/repros
+          if-no-files-found: ignore
+          retention-days: 14
+
+  oracle:
+    name: macOS oracle (${{ matrix.volume }})
+    runs-on: macos-15
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        volume: [hfsplus, hfsplus-journaled, hfsx, hfsx-journaled]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust (rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build orchard-writetest
+        run: cargo build --release --locked -p orchardfs-writetest --features hfsplus-write --bin orchard-writetest
+
+      - name: Self-test the manifest checker
+        run: python3 -I scripts/write-oracle/compare.py --self-test
+
+      - name: Make a fresh ${{ matrix.volume }} image
+        env:
+          VOLUME: ${{ matrix.volume }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/oracle"
+          bash scripts/write-oracle/make-image.sh "$VOLUME" "$RUNNER_TEMP/oracle/$VOLUME.img"
+          # The Apple-made image must pass Orchard's own invariant checker.
+          target/release/orchard-writetest fsck --image "$RUNNER_TEMP/oracle/$VOLUME.img"
+
+      - name: Write with Orchard, judge with fsck_hfs and hdiutil
+        env:
+          VOLUME: ${{ matrix.volume }}
+          CASES: ${{ inputs.cases || '300' }}
+          CRASH_EVERY: ${{ inputs.crash_every || '10' }}
+          CRASH_CUTS: ${{ inputs.crash_cuts || '3' }}
+        run: |
+          bash scripts/write-oracle/run-oracle.sh \
+            target/release/orchard-writetest \
+            "$RUNNER_TEMP/oracle/$VOLUME.img" \
+            "$RUNNER_TEMP/oracle/work" \
+            "$RUNNER_TEMP/oracle/failures" \
+            "$CASES" "$CRASH_EVERY" "$CRASH_CUTS"
+
+      - name: Upload failing images
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: write-oracle-failures-${{ matrix.volume }}
+          path: |
+            ${{ runner.temp }}/oracle/failures
+            ${{ runner.temp }}/oracle/${{ matrix.volume }}.img
+          if-no-files-found: ignore
+          retention-days: 14

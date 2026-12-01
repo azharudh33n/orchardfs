@@ -64,6 +64,11 @@ impl Fork {
         Self::build(fd, block_size, |_| Ok(None)).unwrap_or_default()
     }
 
+    /// The complete extent list (inline plus overflow), in fork order.
+    pub fn extents(&self) -> &[Extent] {
+        &self.extents
+    }
+
     /// Read up to `buf.len()` bytes at `offset`; returns 0 at end of fork.
     pub fn read_at(&self, dev: &dyn BlockDevice, offset: u64, buf: &mut [u8]) -> Result<usize> {
         if offset >= self.logical_size {

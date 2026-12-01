@@ -11,6 +11,7 @@ use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::System::EventLog::{
     DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_WARNING_TYPE,
 };
+use windows_service::service::PowerEventParam;
 use windows_service::service::{
     ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
     ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
@@ -28,6 +29,9 @@ use crate::{ipc_server, logging, privileges};
 
 pub const SERVICE_NAME: &str = "OrchardService";
 pub const DISPLAY_NAME: &str = "Orchard Service";
+/// How long the service control handler waits for writable volumes to be
+/// synced when the system goes to sleep.
+const SUSPEND_SYNC_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct Config {
     pub data_dir: PathBuf,
@@ -170,11 +174,26 @@ fn service_body(config: Config, store: Store) -> Result<(), Box<dyn std::error::
     let (tx, rx) = mpsc::channel();
     let stop = tx.clone();
     let status = service_control_handler::register(SERVICE_NAME, move |control| match control {
-        ServiceControl::Stop | ServiceControl::Shutdown => {
+        // Preshutdown comes before Windows stops services and gives them
+        // time: writable volumes are synced and closed cleanly then.
+        ServiceControl::Stop | ServiceControl::Shutdown | ServiceControl::Preshutdown => {
             let _ = stop.send(Command::Shutdown);
             ServiceControlHandlerResult::NoError
         }
-        ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+        ServiceControl::PowerEvent(PowerEventParam::Suspend) => {
+            // Windows gives about two seconds before sleeping. Sync the
+            // writable volumes in that time; the mounts stay.
+            let (done, wait) = mpsc::channel();
+            if stop.send(Command::Sync(Some(done))).is_ok()
+                && wait.recv_timeout(SUSPEND_SYNC_TIMEOUT).is_err()
+            {
+                warn!("writable volumes not synced before sleep within the time limit");
+            }
+            ServiceControlHandlerResult::NoError
+        }
+        ServiceControl::PowerEvent(_) | ServiceControl::Interrogate => {
+            ServiceControlHandlerResult::NoError
+        }
         _ => ServiceControlHandlerResult::NotImplemented,
     })?;
     let set = |state, accept, exit: u32, wait: Duration| {
@@ -190,7 +209,10 @@ fn service_body(config: Config, store: Store) -> Result<(), Box<dyn std::error::
     };
     set(
         ServiceState::Running,
-        ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+        ServiceControlAccept::STOP
+            | ServiceControlAccept::SHUTDOWN
+            | ServiceControlAccept::PRESHUTDOWN
+            | ServiceControlAccept::POWER_EVENT,
         0,
         Duration::ZERO,
     )?;

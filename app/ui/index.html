@@ -41,6 +41,21 @@
       </div>
     </form>
   </dialog>
+  <dialog class="dialog" id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+    <form method="dialog" class="dialog-form">
+      <div class="dialog-body">
+        <h2 class="dialog-title" id="confirm-title"></h2>
+        <div class="confirm-body" id="confirm-body"></div>
+        <label class="check" id="confirm-ack-row" hidden>
+          <input type="checkbox" id="confirm-ack"><span id="confirm-ack-label"></span>
+        </label>
+      </div>
+      <div class="dialog-footer">
+        <button type="submit" class="btn accent" id="confirm-ok"></button>
+        <button type="button" class="btn" id="confirm-cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
   <div class="sr-only" id="announcer" aria-live="polite"></div>
   <script src="app.js"></script>
 </body>

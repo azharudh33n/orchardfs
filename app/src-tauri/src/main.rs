@@ -98,6 +98,7 @@ fn main() {
             commands::snapshot,
             commands::retry,
             commands::mount,
+            commands::remount,
             commands::unmount,
             commands::unlock,
             commands::eject,

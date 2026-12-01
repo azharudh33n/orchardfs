@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use orchardfs_ipc::{Request, Response, Settings};
+use orchardfs_ipc::{Request, Response, Settings, VolumeState};
 use orchardfs_windisk::EjectOutcome;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -73,15 +73,74 @@ pub fn retry(service: State<'_, Service>) {
     service.retry();
 }
 
+/// Mount a volume, read-only unless `writable`. The service refuses write
+/// access when writing is off in Settings or the volume has a write refusal.
 #[tauri::command]
-pub async fn mount(app: AppHandle, volume_id: String) -> Result<(), CmdError> {
+pub async fn mount(app: AppHandle, volume_id: String, writable: bool) -> Result<(), CmdError> {
     expect_ok(
         ipc::request_async(Request::Mount {
             volume_id,
             letter: None,
+            writable,
         })
         .await?,
     )?;
+    ipc::refresh_disks(&app).await;
+    Ok(())
+}
+
+/// Unmount a mounted volume and mount it again at the same letter, writable
+/// or read-only. If the new mount fails, mount it again as it was, so the
+/// drive does not disappear, and report why.
+#[tauri::command]
+pub async fn remount(app: AppHandle, volume_id: String, writable: bool) -> Result<(), CmdError> {
+    let volume = app
+        .state::<Service>()
+        .snapshot()
+        .disks
+        .into_iter()
+        .flat_map(|d| d.volumes)
+        .find(|v| v.id == volume_id)
+        .ok_or_else(|| app_error("The volume is no longer connected."))?;
+    let VolumeState::Mounted { letter } = volume.state else {
+        return Err(app_error(format!("{} is not mounted.", volume.name)));
+    };
+    let was_writable = volume.writable;
+    expect_ok(
+        ipc::request_async(Request::Unmount {
+            volume_id: volume_id.clone(),
+        })
+        .await?,
+    )?;
+    let mount = |writable| {
+        ipc::request_async(Request::Mount {
+            volume_id: volume_id.clone(),
+            letter: Some(letter),
+            writable,
+        })
+    };
+    let result = match mount(writable).await {
+        Ok(r) => expect_ok(r),
+        Err(e) => Err(e.into()),
+    };
+    if let Err(e) = result {
+        let back = matches!(mount(was_writable).await, Ok(Response::Ok));
+        ipc::refresh_disks(&app).await;
+        let how = if was_writable {
+            "writable"
+        } else {
+            "read-only"
+        };
+        let after = if back {
+            format!("It is mounted {how} at {letter}: again.")
+        } else {
+            "Select Mount to open it again.".to_string()
+        };
+        return Err(CmdError {
+            kind: e.kind,
+            message: format!("Couldn't remount {}: {} {after}", volume.name, e.message),
+        });
+    }
     ipc::refresh_disks(&app).await;
     Ok(())
 }
@@ -192,6 +251,7 @@ pub fn open_link(target: String) -> Result<(), CmdError> {
         "issues" => format!("{REPO_URL}/issues"),
         "license" => "https://www.gnu.org/licenses/gpl-3.0.html".to_string(),
         "winfsp" => "https://github.com/winfsp/winfsp".to_string(),
+        "writing" => format!("{REPO_URL}#writing-to-mac-drives"),
         _ => return Err(app_error("Unknown link.")),
     };
     Command::new("explorer.exe")

@@ -5,7 +5,9 @@ use std::ffi::c_void;
 use std::fmt;
 use std::sync::Arc;
 
-use orchardfs_vfs::{Filesystem, FsType};
+use std::os::windows::fs::OpenOptionsExt;
+
+use orchardfs_vfs::{Filesystem, FilesystemMut, FsType};
 use windows::core::{w, HSTRING, PWSTR};
 use windows::Win32::Storage::FileSystem::GetLogicalDrives;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
@@ -72,11 +74,16 @@ fn winfsp_error<E: Into<FspError>>(op: &'static str) -> impl Fn(E) -> MountError
     }
 }
 
-/// A mounted volume. Dropping it (or calling [`MountHandle::unmount`])
-/// removes the drive letter and stops the file system.
+/// A mounted volume. Dropping it (or calling [`MountHandle::unmount`] or
+/// [`MountHandle::close`]) removes the drive letter and stops the file
+/// system; a writable volume is then synced and marked cleanly unmounted
+/// ([`FilesystemMut::unmount`]).
 pub struct MountHandle {
     host: FileSystemHost<OrchardFs>,
     letter: char,
+    /// Write access (`None`: read-only mount).
+    rw: Option<Arc<dyn FilesystemMut>>,
+    closed: bool,
 }
 
 impl MountHandle {
@@ -85,18 +92,57 @@ impl MountHandle {
         self.letter
     }
 
-    /// Unmount now.
+    /// Mounted with write access ([`mount_writable`]).
+    pub fn writable(&self) -> bool {
+        self.rw.is_some()
+    }
+
+    /// Make every change so far durable ([`FilesystemMut::sync`]), for
+    /// example before the PC sleeps. Data that programs still hold in the
+    /// Windows cache for open files is not included. Read-only mounts:
+    /// nothing to do.
+    pub fn sync(&self) -> orchardfs_vfs::Result<()> {
+        match &self.rw {
+            Some(rw) => rw.sync(),
+            None => Ok(()),
+        }
+    }
+
+    /// Unmount now, ignoring errors. See [`MountHandle::close`].
     pub fn unmount(self) {
         drop(self);
+    }
+
+    /// Unmount now and report whether a writable volume was closed
+    /// cleanly. Order: ask Windows to write cached file data out (best
+    /// effort), remove the drive letter, stop the file system (no more
+    /// callbacks), then [`FilesystemMut::unmount`] (sync and mark the
+    /// volume cleanly unmounted). Read-only mounts always succeed.
+    pub fn close(mut self) -> orchardfs_vfs::Result<()> {
+        self.shutdown()
+    }
+
+    fn shutdown(&mut self) -> orchardfs_vfs::Result<()> {
+        if std::mem::replace(&mut self.closed, true) {
+            return Ok(());
+        }
+        if self.rw.is_some() {
+            flush_volume(self.letter);
+        }
+        self.host.unmount();
+        self.host.stop();
+        match &self.rw {
+            Some(rw) => rw.unmount(),
+            None => Ok(()),
+        }
     }
 }
 
 impl Drop for MountHandle {
     fn drop(&mut self) {
-        // FileSystemHost's own Drop also does this; being explicit keeps the
-        // order (unmount, then stop) obvious.
-        self.host.unmount();
-        self.host.stop();
+        // FileSystemHost's own Drop unmounts and stops too, but only after
+        // this; the writable volume must be closed once nothing calls in.
+        let _ = self.shutdown();
     }
 }
 
@@ -104,7 +150,24 @@ impl fmt::Debug for MountHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MountHandle")
             .field("letter", &self.letter)
+            .field("writable", &self.writable())
             .finish()
+    }
+}
+
+/// `FlushFileBuffers` on the drive: WinFsp writes every cached file out to
+/// the file system, then calls its flush. Best effort (opening the volume
+/// for writing may be refused); open files' data otherwise stays in the
+/// Windows cache when the drive goes away.
+fn flush_volume(letter: char) {
+    let path = format!(r"\\.\{letter}:");
+    if let Ok(f) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0x1 | 0x2) // FILE_SHARE_READ | FILE_SHARE_WRITE
+        .open(path)
+    {
+        let _ = f.sync_all();
     }
 }
 
@@ -384,6 +447,33 @@ pub fn mount_with_owner(
     opts: MountOptions,
     owner_sid: Option<&str>,
 ) -> Result<MountHandle, MountError> {
+    mount_inner(fs, None, opts, owner_sid)
+}
+
+/// Mount `fs` with write access (see the crate documentation, "Writable
+/// mounts"). `owner_sid` as in [`mount_with_owner`]: `None` lets every
+/// local user read and change the volume, like a USB stick.
+///
+/// The caller owns the consent decision and must make sure nothing else
+/// writes to the device. On success the returned handle owns closing the
+/// volume: [`MountHandle::close`] (or drop) calls
+/// [`FilesystemMut::unmount`]. On failure nothing was mounted and `fs` was
+/// not unmounted; the caller closes it.
+pub fn mount_writable(
+    fs: Arc<dyn FilesystemMut>,
+    opts: MountOptions,
+    owner_sid: Option<&str>,
+) -> Result<MountHandle, MountError> {
+    let read: Arc<dyn Filesystem> = fs.clone();
+    mount_inner(read, Some(fs), opts, owner_sid)
+}
+
+fn mount_inner(
+    fs: Arc<dyn Filesystem>,
+    rw: Option<Arc<dyn FilesystemMut>>,
+    opts: MountOptions,
+    owner_sid: Option<&str>,
+) -> Result<MountHandle, MountError> {
     let owner = match owner_sid {
         Some(s) => Some(parse_sid(s).ok_or_else(|| MountError::InvalidOwner(s.to_string()))?),
         None => None,
@@ -417,22 +507,44 @@ pub fn mount_with_owner(
         .max_component_length(255)
         .volume_creation_time(filetime(root_created))
         .volume_serial_number(serial_number(&info.uuid, &info.label))
-        .file_info_timeout(u32::MAX)
         .case_sensitive_search(info.case_sensitive)
         .case_preserved_names(true)
         .unicode_on_disk(true)
         .persistent_acls(true)
-        .read_only_volume(true)
+        .named_streams(false)
+        .extended_attributes(false)
+        .reparse_points(false)
         .post_cleanup_when_modified_only(true);
+    if rw.is_some() {
+        // Conservative caching (see the crate documentation): file data is
+        // flushed and purged from the Windows cache when the last handle
+        // closes, and Cleanup then syncs the volume.
+        params
+            .read_only_volume(false)
+            .file_info_timeout(WRITABLE_FILE_INFO_TIMEOUT_MS)
+            .flush_and_purge_on_cleanup(true);
+    } else {
+        // Nothing changes behind Windows' back: cache everything.
+        params.read_only_volume(true).file_info_timeout(u32::MAX);
+    }
 
-    let ctx = OrchardFs::new(fs, label, opts.show_hidden, sd);
+    let ctx = OrchardFs::new(fs, rw.clone(), label, opts.show_hidden, sd);
     let mut host: FileSystemHost<OrchardFs> =
         FileSystemHost::new(params, ctx).map_err(winfsp_error("create"))?;
     host.mount(format!("{letter}:"))
         .map_err(winfsp_error("mount"))?;
     host.start().map_err(winfsp_error("start"))?;
-    Ok(MountHandle { host, letter })
+    Ok(MountHandle {
+        host,
+        letter,
+        rw,
+        closed: false,
+    })
 }
+
+/// How long Windows may reuse file and directory information of a
+/// writable mount before asking again (milliseconds).
+pub(crate) const WRITABLE_FILE_INFO_TIMEOUT_MS: u32 = 1000;
 
 /// File system name reported to Windows (`GetVolumeInformation`, the
 /// drive's Properties). See the crate documentation for the trade-off.

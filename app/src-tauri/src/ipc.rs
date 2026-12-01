@@ -131,14 +131,25 @@ impl Connection {
     }
 }
 
+/// The service pipe. Development aid: debug builds use `ORCHARD_PIPE` when
+/// set, so the mock service can run next to an installed Orchard service.
+fn pipe_name() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(name) = std::env::var("ORCHARD_PIPE") {
+        return name;
+    }
+    PIPE_NAME.to_string()
+}
+
 fn open_pipe() -> Result<File, IpcError> {
+    let name = pipe_name();
     // All pipe instances busy: the service is creating the next one. Retry briefly.
     for _ in 0..40 {
         match OpenOptions::new()
             .read(true)
             .write(true)
             .security_qos_flags(SECURITY_IDENTIFICATION)
-            .open(PIPE_NAME)
+            .open(&name)
         {
             Ok(f) => {
                 verify_server(&f)?;
@@ -441,6 +452,9 @@ fn set_volume_state(s: &mut Snapshot, volume_id: &str, state: VolumeState) {
         .flat_map(|d| &mut d.volumes)
         .find(|v| v.id == volume_id)
     {
+        if !matches!(state, VolumeState::Mounted { .. }) {
+            v.writable = false;
+        }
         v.state = state;
     }
 }

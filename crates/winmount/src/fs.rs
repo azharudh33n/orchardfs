@@ -1,10 +1,15 @@
-//! WinFsp file system context over a read-only [`Filesystem`].
+//! WinFsp file system context over a [`Filesystem`], read-only or with
+//! write access through a [`FilesystemMut`].
 
+use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use orchardfs_vfs::{DirEntry, Error, FileKind, Filesystem, Metadata, NodeId};
+use orchardfs_vfs::{
+    DirEntry, Error, FileKind, Filesystem, FilesystemMut, Metadata, NodeId, SetAttributes,
+};
 use unicode_normalization::UnicodeNormalization;
 use winfsp::constants::FSP_FSCTL_TRANSACT_RSP_BUFFER_SIZEMAX;
 use winfsp::filesystem::{
@@ -13,18 +18,21 @@ use winfsp::filesystem::{
 };
 use winfsp::{FspError, U16CStr};
 
-use crate::names::{from_windows, to_windows};
+use crate::names::{from_windows, new_mac_name, to_windows};
 
 pub(crate) const STATUS_BUFFER_OVERFLOW: i32 = 0x8000_0005_u32 as i32;
 pub(crate) const STATUS_END_OF_FILE: i32 = 0xC000_0011_u32 as i32;
 pub(crate) const STATUS_INVALID_DEVICE_REQUEST: i32 = 0xC000_0010_u32 as i32;
+pub(crate) const STATUS_ACCESS_DENIED: i32 = 0xC000_0022_u32 as i32;
 pub(crate) const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034_u32 as i32;
 pub(crate) const STATUS_OBJECT_PATH_NOT_FOUND: i32 = 0xC000_003A_u32 as i32;
+pub(crate) const STATUS_EAS_NOT_SUPPORTED: i32 = 0xC000_004F_u32 as i32;
 pub(crate) const STATUS_MEDIA_WRITE_PROTECTED: i32 = 0xC000_00A2_u32 as i32;
 pub(crate) const STATUS_FILE_IS_A_DIRECTORY: i32 = 0xC000_00BA_u32 as i32;
 pub(crate) const STATUS_NOT_SUPPORTED: i32 = 0xC000_00BB_u32 as i32;
 pub(crate) const STATUS_FILE_CORRUPT_ERROR: i32 = 0xC000_0102_u32 as i32;
 pub(crate) const STATUS_NOT_A_DIRECTORY: i32 = 0xC000_0103_u32 as i32;
+pub(crate) const STATUS_CANNOT_DELETE: i32 = 0xC000_0121_u32 as i32;
 pub(crate) const STATUS_OBJECT_NAME_INVALID: i32 = 0xC000_0033_u32 as i32;
 pub(crate) const STATUS_OBJECT_NAME_COLLISION: i32 = 0xC000_0035_u32 as i32;
 pub(crate) const STATUS_DISK_FULL: i32 = 0xC000_007F_u32 as i32;
@@ -34,14 +42,22 @@ pub(crate) const STATUS_IO_DEVICE_ERROR: i32 = 0xC000_0185_u32 as i32;
 const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+/// `INVALID_FILE_ATTRIBUTES`: "leave the attributes alone" in SetBasicInfo.
+const ATTRIBUTES_UNCHANGED: u32 = u32::MAX;
 const FILE_DIRECTORY_FILE: u32 = 0x1;
 /// Access rights that would change a file or directory: write/append data
 /// (add file/subdirectory), write EA, delete child, write attributes,
 /// DELETE, WRITE_DAC, WRITE_OWNER.
 const WRITE_ACCESS: u32 = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000;
+/// FILE_WRITE_DATA | FILE_APPEND_DATA: change a file's content.
+const WRITE_DATA_ACCESS: u32 = 0x2 | 0x4;
 /// `FspFsctlTransactCreateKind`.
 const TRANSACT_CREATE_KIND: u32 = 1;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
+
+/// `FspCleanup*` flags.
+const CLEANUP_DELETE: u32 = 0x01;
+const CLEANUP_SET_ALLOCATION_SIZE: u32 = 0x02;
 
 /// Cluster size reported to Windows (allocation sizes are rounded to it).
 pub(crate) const CLUSTER: u64 = 4096;
@@ -73,6 +89,10 @@ fn vfs_status(e: &Error) -> FspError {
     })
 }
 
+fn vfs<T>(r: orchardfs_vfs::Result<T>) -> winfsp::Result<T> {
+    r.map_err(|e| vfs_status(&e))
+}
+
 /// FILETIME value (100 ns since 1601) for a time; 0 when unknown.
 pub(crate) fn filetime(t: Option<SystemTime>) -> u64 {
     match t.map(|t| t.duration_since(UNIX_EPOCH)) {
@@ -81,6 +101,20 @@ pub(crate) fn filetime(t: Option<SystemTime>) -> u64 {
         Some(Err(e)) => FILETIME_UNIX_EPOCH
             .saturating_sub((e.duration().as_nanos() / 100).min(u128::from(u64::MAX)) as u64),
         None => 0,
+    }
+}
+
+/// Time for a FILETIME from a "set" request; `None` for 0 ("leave it") and
+/// for -1 and -2 (stop / resume automatic time updates on this handle).
+pub(crate) fn system_time(ft: u64) -> Option<SystemTime> {
+    if ft == 0 || ft >= u64::MAX - 1 {
+        return None;
+    }
+    let hundreds = |n: u64| Duration::from_nanos(n.saturating_mul(100));
+    if ft >= FILETIME_UNIX_EPOCH {
+        UNIX_EPOCH.checked_add(hundreds(ft - FILETIME_UNIX_EPOCH))
+    } else {
+        UNIX_EPOCH.checked_sub(hundreds(FILETIME_UNIX_EPOCH - ft))
     }
 }
 
@@ -121,14 +155,15 @@ pub(crate) fn parse_sid(s: &str) -> Option<Vec<u8>> {
 /// Protected DACL:
 ///
 /// * `owner_sid` `None`: one ACE, Everyone full access (any local user can
-///   read the volume, like a USB stick).
+///   read the volume, like a USB stick; on a writable mount, also change
+///   it, like a FAT-formatted stick).
 /// * `owner_sid` `Some(binary SID)`: SYSTEM, Administrators and that user,
 ///   full access; nobody else. WinFsp enforces it on every open, so other
 ///   users get "access denied".
 ///
-/// The volume is read-only (WinFsp `ReadOnlyVolume`), so "full access"
-/// never permits a change; it only avoids access-denied errors where
-/// Windows expects "write protected".
+/// On a read-only mount (WinFsp `ReadOnlyVolume`) "full access" never
+/// permits a change; it only avoids access-denied errors where Windows
+/// expects "write protected".
 pub(crate) fn security_descriptor(owner_sid: Option<&[u8]>) -> Vec<u8> {
     const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
     // SE_SELF_RELATIVE | SE_DACL_PROTECTED | SE_DACL_PRESENT
@@ -177,25 +212,78 @@ fn copy_descriptor(sd: &[u8], out: Option<&mut [c_void]>) -> winfsp::Result<()> 
     Ok(())
 }
 
-/// One open file or directory.
+/// `path` split into its parent path and last component (`\a\b` gives
+/// `\a` and `b`; the root gives `\` and an empty name).
+fn split_path(path: &str) -> (&str, &str) {
+    let path = path.trim_end_matches('\\');
+    match path.rfind('\\') {
+        Some(i) => (&path[..i], &path[i + 1..]),
+        None => ("", path),
+    }
+}
+
+/// `a` and `b` are the same path apart from letter case (and as long in
+/// UTF-16, as WinFsp requires of a normalized name).
+fn same_but_case(a: &str, b: &str) -> bool {
+    a.encode_utf16().count() == b.encode_utf16().count() && a.to_lowercase() == b.to_lowercase()
+}
+
+/// One open file or directory. WinFsp calls in on many threads at once
+/// (fine-grained locking), so changing parts use interior mutability.
 pub struct Handle {
     id: NodeId,
     kind: FileKind,
-    info: FileInfo,
+    /// Last file info reported for this handle.
+    info: Mutex<FileInfo>,
     /// Symlink target, served as the file's content.
     link: Option<Vec<u8>>,
     dir: DirBuffer,
+    /// Something changed through this handle since the last sync.
+    dirty: AtomicBool,
+}
+
+impl Handle {
+    fn new(id: NodeId, kind: FileKind, info: FileInfo, link: Option<Vec<u8>>) -> Self {
+        Self {
+            id,
+            kind,
+            info: Mutex::new(info),
+            link,
+            dir: DirBuffer::new(),
+            dirty: AtomicBool::new(false),
+        }
+    }
+
+    fn info(&self) -> FileInfo {
+        self.info
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_info(&self, info: &FileInfo) {
+        *self.info.lock().unwrap_or_else(PoisonError::into_inner) = info.clone();
+    }
+
+    fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::Release);
+    }
 }
 
 /// The WinFsp context for one mounted volume.
 pub struct OrchardFs {
     fs: Arc<dyn Filesystem>,
+    /// Write access (`None`: read-only mount).
+    rw: Option<Arc<dyn FilesystemMut>>,
     label: String,
     total: u64,
     free: u64,
     case_sensitive: bool,
     show_hidden: bool,
     sd: Vec<u8>,
+    /// Allocation sizes programs set above the cluster-rounded file size
+    /// (Windows keeps them until the last handle closes). Writable only.
+    alloc: Mutex<HashMap<NodeId, u64>>,
 }
 
 struct Resolved {
@@ -207,6 +295,7 @@ struct Resolved {
 impl OrchardFs {
     pub(crate) fn new(
         fs: Arc<dyn Filesystem>,
+        rw: Option<Arc<dyn FilesystemMut>>,
         label: String,
         show_hidden: bool,
         sd: Vec<u8>,
@@ -214,13 +303,27 @@ impl OrchardFs {
         let info = fs.volume_info();
         Self {
             fs,
+            rw,
             label,
             total: info.total_bytes,
             free: info.free_bytes,
             case_sensitive: info.case_sensitive,
             show_hidden,
             sd,
+            alloc: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The writable volume, or "write protected" on a read-only mount.
+    fn rw(&self) -> winfsp::Result<&dyn FilesystemMut> {
+        match &self.rw {
+            Some(rw) => Ok(&**rw),
+            None => write_protected(),
+        }
+    }
+
+    fn alloc_map(&self) -> std::sync::MutexGuard<'_, HashMap<NodeId, u64>> {
+        self.alloc.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Find `win_name` (a Windows name) in directory `dir`.
@@ -254,7 +357,10 @@ impl OrchardFs {
     }
 
     fn resolve(&self, file_name: &U16CStr) -> winfsp::Result<Resolved> {
-        let path = file_name.to_string_lossy();
+        self.resolve_str(&file_name.to_string_lossy())
+    }
+
+    fn resolve_str(&self, path: &str) -> winfsp::Result<Resolved> {
         let parts: Vec<&str> = path.split('\\').filter(|p| !p.is_empty()).collect();
         let mut entry = DirEntry {
             name: String::new(),
@@ -282,11 +388,33 @@ impl OrchardFs {
         Ok(Resolved { entry, names })
     }
 
+    /// The directory that holds the last component of `path`, which must
+    /// exist ("path not found" otherwise), and that component.
+    fn resolve_parent<'p>(&self, path: &'p str) -> winfsp::Result<(Resolved, &'p str)> {
+        let (parent, leaf) = split_path(path);
+        if leaf.is_empty() {
+            return Err(status(STATUS_OBJECT_NAME_INVALID));
+        }
+        let dir = self.resolve_str(parent).map_err(|e| match e {
+            FspError::NTSTATUS(STATUS_OBJECT_NAME_NOT_FOUND) => {
+                status(STATUS_OBJECT_PATH_NOT_FOUND)
+            }
+            e => e,
+        })?;
+        if dir.entry.kind != FileKind::Directory {
+            return Err(status(STATUS_OBJECT_PATH_NOT_FOUND));
+        }
+        Ok((dir, leaf))
+    }
+
     fn attributes(&self, id: NodeId, kind: FileKind, hidden: bool) -> u32 {
-        let mut a = if kind == FileKind::Directory {
-            FILE_ATTRIBUTE_DIRECTORY
-        } else {
-            FILE_ATTRIBUTE_READONLY
+        let mut a = match kind {
+            FileKind::Directory => FILE_ATTRIBUTE_DIRECTORY,
+            // On a writable volume files are writable. Symlinks and special
+            // files are not, but they can be deleted, which READONLY would
+            // forbid; `open` refuses to write them instead.
+            _ if self.rw.is_some() => 0,
+            _ => FILE_ATTRIBUTE_READONLY,
         };
         if hidden && !self.show_hidden && id != self.fs.root() {
             a |= FILE_ATTRIBUTE_HIDDEN;
@@ -301,10 +429,16 @@ impl OrchardFs {
             FileKind::Symlink => link_len.unwrap_or(meta.size),
             FileKind::Directory | FileKind::Other => 0,
         };
+        let mut allocation = size.div_ceil(CLUSTER) * CLUSTER;
+        if self.rw.is_some() {
+            if let Some(&a) = self.alloc_map().get(&meta.id) {
+                allocation = allocation.max(a);
+            }
+        }
         FileInfo {
             file_attributes: self.attributes(meta.id, meta.kind, meta.hidden),
             reparse_tag: 0,
-            allocation_size: size.div_ceil(CLUSTER) * CLUSTER,
+            allocation_size: allocation,
             file_size: size,
             creation_time: filetime(meta.created),
             last_access_time: filetime(meta.accessed),
@@ -318,19 +452,26 @@ impl OrchardFs {
 
     /// Metadata and (for symlinks) target of a node.
     fn node_info(&self, id: NodeId) -> winfsp::Result<(Metadata, Option<Vec<u8>>, FileInfo)> {
-        let meta = self.fs.metadata(id).map_err(|e| vfs_status(&e))?;
+        let meta = vfs(self.fs.metadata(id))?;
         let link = if meta.kind == FileKind::Symlink {
-            Some(
-                self.fs
-                    .read_link(id)
-                    .map_err(|e| vfs_status(&e))?
-                    .into_bytes(),
-            )
+            Some(vfs(self.fs.read_link(id))?.into_bytes())
         } else {
             None
         };
         let info = self.file_info(&meta, link.as_ref().map(|l| l.len() as u64));
         Ok((meta, link, info))
+    }
+
+    /// Current file info of an open node (writable mounts: read again,
+    /// because another handle may have changed it), stored in the handle.
+    fn refresh(&self, h: &Handle) -> winfsp::Result<FileInfo> {
+        if self.rw.is_none() {
+            return Ok(h.info());
+        }
+        let meta = vfs(self.fs.metadata(h.id))?;
+        let info = self.file_info(&meta, h.link.as_ref().map(|l| l.len() as u64));
+        h.set_info(&info);
+        Ok(info)
     }
 
     /// Directory entry info; falls back to the bare kind if the node's
@@ -351,12 +492,13 @@ impl OrchardFs {
         h: &Handle,
         lock: &winfsp::filesystem::DirBufferLock<'_>,
     ) -> winfsp::Result<()> {
-        let entries = self.fs.read_dir(h.id).map_err(|e| vfs_status(&e))?;
+        let entries = vfs(self.fs.read_dir(h.id))?;
         let mut di: DirInfo = DirInfo::new();
         if h.id != self.fs.root() {
+            let own = h.info();
             for dot in [".", ".."] {
                 di.reset();
-                *di.file_info_mut() = h.info.clone();
+                *di.file_info_mut() = own.clone();
                 di.set_name(dot)?;
                 lock.write(&mut di)?;
             }
@@ -373,6 +515,61 @@ impl OrchardFs {
         }
         Ok(())
     }
+
+    /// Report the stored name's case on case-insensitive volumes, so
+    /// Windows shows the real name. Only when the stored name differs from
+    /// the requested `path` in case alone: WinFsp refuses the open
+    /// (`STATUS_OBJECT_NAME_INVALID`) when a normalized name differs
+    /// otherwise, e.g. a name typed decomposed (NFD) that is listed NFC.
+    fn set_normalized_name(&self, path: &str, names: &[String], file_info: &mut OpenFileInfo) {
+        if self.case_sensitive {
+            return;
+        }
+        let joined = names.join("\\");
+        if !same_but_case(path.trim_start_matches('\\'), &joined) {
+            return;
+        }
+        let normalized: Vec<u16> = joined.encode_utf16().collect();
+        if (normalized.len() + 1) * 2 < FSP_FSCTL_TRANSACT_RSP_BUFFER_SIZEMAX {
+            file_info.set_normalized_name(&normalized, Some(u16::from(b'\\')));
+        }
+    }
+
+    /// Set the Finder hidden flag from Windows attributes, when the
+    /// requested HIDDEN bit differs from what this mount shows.
+    fn hidden_change(&self, meta: &Metadata, attributes: u32) -> Option<bool> {
+        if attributes == ATTRIBUTES_UNCHANGED || meta.id == self.fs.root() {
+            return None;
+        }
+        let shown = self.attributes(meta.id, meta.kind, meta.hidden) & FILE_ATTRIBUTE_HIDDEN != 0;
+        let wanted = attributes & FILE_ATTRIBUTE_HIDDEN != 0;
+        (shown != wanted).then_some(wanted)
+    }
+
+    /// A regular file's content may be changed through this handle.
+    fn writable_file(&self, h: &Handle) -> winfsp::Result<&dyn FilesystemMut> {
+        let rw = self.rw()?;
+        match h.kind {
+            FileKind::File => Ok(rw),
+            FileKind::Directory => Err(status(STATUS_FILE_IS_A_DIRECTORY)),
+            FileKind::Symlink | FileKind::Other => Err(status(STATUS_ACCESS_DENIED)),
+        }
+    }
+
+    /// Delete the node of `h`, now named `file_name` (Cleanup with the
+    /// delete flag). Errors cannot be reported to Windows at this point.
+    fn delete_on_cleanup(&self, rw: &dyn FilesystemMut, h: &Handle, file_name: &U16CStr) {
+        let path = file_name.to_string_lossy();
+        let Ok((dir, leaf)) = self.resolve_parent(&path) else {
+            return;
+        };
+        // Remove by the stored name, and only if it is still this node.
+        if let Ok(Some(entry)) = self.lookup(dir.entry.id, leaf) {
+            if entry.id == h.id && rw.remove(dir.entry.id, &entry.name).is_ok() {
+                h.mark_dirty();
+            }
+        }
+    }
 }
 
 impl FileSystemContext for OrchardFs {
@@ -385,7 +582,7 @@ impl FileSystemContext for OrchardFs {
         _reparse_point_resolver: impl FnOnce(&U16CStr) -> Option<FileSecurity>,
     ) -> winfsp::Result<FileSecurity> {
         let r = self.resolve(file_name)?;
-        let meta = self.fs.metadata(r.entry.id).map_err(|e| vfs_status(&e))?;
+        let meta = vfs(self.fs.metadata(r.entry.id))?;
         copy_descriptor(&self.sd, security_descriptor)?;
         // READONLY is left out here on purpose: WinFsp's access check turns
         // a write request on a READONLY file into "access denied". Without
@@ -403,28 +600,36 @@ impl FileSystemContext for OrchardFs {
         &self,
         file_name: &U16CStr,
         create_options: u32,
-        _granted_access: u32,
+        granted_access: u32,
         file_info: &mut OpenFileInfo,
     ) -> winfsp::Result<Handle> {
         let r = self.resolve(file_name)?;
-        // SAFETY: `open` runs synchronously inside a WinFsp Create request,
-        // so the operation context of this thread holds that request and
-        // `Req.Create` is the active member of the request union (checked
-        // through `Kind`).
-        let desired = unsafe {
-            self.with_operation_request(|req| {
-                if req.Kind == TRANSACT_CREATE_KIND {
-                    req.Req.Create.DesiredAccess
-                } else {
-                    0
-                }
-            })
-        }
-        .unwrap_or(0);
-        if desired & WRITE_ACCESS != 0 {
-            return Err(status(STATUS_MEDIA_WRITE_PROTECTED));
-        }
         let (meta, link, info) = self.node_info(r.entry.id)?;
+        if self.rw.is_none() {
+            // SAFETY: `open` runs synchronously inside a WinFsp Create
+            // request, so the operation context of this thread holds that
+            // request and `Req.Create` is the active member of the request
+            // union (checked through `Kind`).
+            let desired = unsafe {
+                self.with_operation_request(|req| {
+                    if req.Kind == TRANSACT_CREATE_KIND {
+                        req.Req.Create.DesiredAccess
+                    } else {
+                        0
+                    }
+                })
+            }
+            .unwrap_or(0);
+            if desired & WRITE_ACCESS != 0 {
+                return Err(status(STATUS_MEDIA_WRITE_PROTECTED));
+            }
+        } else if matches!(meta.kind, FileKind::Symlink | FileKind::Other)
+            && granted_access & WRITE_DATA_ACCESS != 0
+        {
+            // Symlinks are shown as files holding the target; that content
+            // is not writable.
+            return Err(status(STATUS_ACCESS_DENIED));
+        }
         let is_dir = meta.kind == FileKind::Directory;
         if create_options & FILE_DIRECTORY_FILE != 0 && !is_dir {
             return Err(status(STATUS_NOT_A_DIRECTORY));
@@ -432,27 +637,15 @@ impl FileSystemContext for OrchardFs {
         if create_options & FILE_NON_DIRECTORY_FILE != 0 && is_dir {
             return Err(status(STATUS_FILE_IS_A_DIRECTORY));
         }
-        if !self.case_sensitive {
-            // Report the stored case so Windows shows the real name.
-            let normalized: Vec<u16> = r.names.join("\\").encode_utf16().collect();
-            if (normalized.len() + 1) * 2 < FSP_FSCTL_TRANSACT_RSP_BUFFER_SIZEMAX {
-                file_info.set_normalized_name(&normalized, Some(u16::from(b'\\')));
-            }
-        }
+        self.set_normalized_name(&file_name.to_string_lossy(), &r.names, file_info);
         *file_info.as_mut() = info.clone();
-        Ok(Handle {
-            id: meta.id,
-            kind: meta.kind,
-            info,
-            link,
-            dir: DirBuffer::new(),
-        })
+        Ok(Handle::new(meta.id, meta.kind, info, link))
     }
 
     fn close(&self, _context: Handle) {}
 
     fn get_file_info(&self, context: &Handle, file_info: &mut FileInfo) -> winfsp::Result<()> {
-        *file_info = context.info.clone();
+        *file_info = self.refresh(context)?;
         Ok(())
     }
 
@@ -486,7 +679,7 @@ impl FileSystemContext for OrchardFs {
     }
 
     fn read(&self, context: &Handle, buffer: &mut [u8], offset: u64) -> winfsp::Result<u32> {
-        let size = context.info.file_size;
+        let size = self.refresh(context)?.file_size;
         if offset >= size {
             return Err(status(STATUS_END_OF_FILE));
         }
@@ -506,10 +699,11 @@ impl FileSystemContext for OrchardFs {
             FileKind::File | FileKind::Other => {
                 let mut done = 0usize;
                 while done < want {
-                    let n = self
-                        .fs
-                        .read(context.id, offset + done as u64, &mut buffer[done..want])
-                        .map_err(|e| vfs_status(&e))?;
+                    let n = vfs(self.fs.read(
+                        context.id,
+                        offset + done as u64,
+                        &mut buffer[done..want],
+                    ))?;
                     if n == 0 {
                         break;
                     }
@@ -521,93 +715,287 @@ impl FileSystemContext for OrchardFs {
     }
 
     fn get_volume_info(&self, out_volume_info: &mut VolumeInfo) -> winfsp::Result<()> {
-        out_volume_info.total_size = self.total;
-        out_volume_info.free_size = self.free;
+        if self.rw.is_some() {
+            // Free space changes with every write.
+            let info = self.fs.volume_info();
+            out_volume_info.total_size = info.total_bytes;
+            out_volume_info.free_size = info.free_bytes;
+        } else {
+            out_volume_info.total_size = self.total;
+            out_volume_info.free_size = self.free;
+        }
         out_volume_info.set_volume_label(&self.label);
         Ok(())
     }
 
-    // ----- everything that would change the volume -------------------------
+    // ----- changes (writable mounts only) ------------------------------------
 
     fn create(
         &self,
-        _file_name: &U16CStr,
-        _create_options: u32,
+        file_name: &U16CStr,
+        create_options: u32,
         _granted_access: u32,
-        _file_attributes: u32,
+        file_attributes: u32,
         _security_descriptor: Option<&[c_void]>,
         _allocation_size: u64,
-        _extra_buffer: Option<&[u8]>,
-        _extra_buffer_is_reparse_point: bool,
-        _file_info: &mut OpenFileInfo,
+        extra_buffer: Option<&[u8]>,
+        extra_buffer_is_reparse_point: bool,
+        file_info: &mut OpenFileInfo,
     ) -> winfsp::Result<Handle> {
-        write_protected()
+        let rw = self.rw()?;
+        if extra_buffer.is_some() {
+            // Extended attributes or a reparse point with the create.
+            return Err(status(if extra_buffer_is_reparse_point {
+                STATUS_NOT_SUPPORTED
+            } else {
+                STATUS_EAS_NOT_SUPPORTED
+            }));
+        }
+        let path = file_name.to_string_lossy();
+        let (dir, leaf) = self.resolve_parent(&path)?;
+        let name = new_mac_name(leaf).map_err(|_| status(STATUS_OBJECT_NAME_INVALID))?;
+        let entry = vfs(if create_options & FILE_DIRECTORY_FILE != 0 {
+            rw.create_dir(dir.entry.id, &name)
+        } else {
+            rw.create_file(dir.entry.id, &name)
+        })?;
+        if file_attributes & FILE_ATTRIBUTE_HIDDEN != 0 {
+            let hidden = SetAttributes {
+                hidden: Some(true),
+                ..SetAttributes::default()
+            };
+            vfs(rw.set_attributes(entry.id, &hidden))?;
+        }
+        let (meta, link, info) = self.node_info(entry.id)?;
+        let mut names = dir.names;
+        names.push(to_windows(&entry.name));
+        self.set_normalized_name(&path, &names, file_info);
+        *file_info.as_mut() = info.clone();
+        let h = Handle::new(meta.id, meta.kind, info, link);
+        h.mark_dirty();
+        Ok(h)
     }
 
     fn overwrite(
         &self,
-        _context: &Handle,
-        _file_attributes: u32,
-        _replace_file_attributes: bool,
+        context: &Handle,
+        file_attributes: u32,
+        replace_file_attributes: bool,
         _allocation_size: u64,
-        _extra_buffer: Option<&[u8]>,
-        _file_info: &mut FileInfo,
+        extra_buffer: Option<&[u8]>,
+        file_info: &mut FileInfo,
     ) -> winfsp::Result<()> {
-        write_protected()
+        let rw = self.writable_file(context)?;
+        if extra_buffer.is_some() {
+            return Err(status(STATUS_EAS_NOT_SUPPORTED));
+        }
+        vfs(rw.set_len(context.id, 0))?;
+        self.alloc_map().remove(&context.id);
+        context.mark_dirty();
+        let wanted = file_attributes & FILE_ATTRIBUTE_HIDDEN != 0;
+        if replace_file_attributes || wanted {
+            let meta = vfs(self.fs.metadata(context.id))?;
+            let attrs = if replace_file_attributes {
+                file_attributes
+            } else {
+                file_attributes | FILE_ATTRIBUTE_HIDDEN
+            };
+            if let Some(hidden) = self.hidden_change(&meta, attrs) {
+                let change = SetAttributes {
+                    hidden: Some(hidden),
+                    ..SetAttributes::default()
+                };
+                vfs(rw.set_attributes(context.id, &change))?;
+            }
+        }
+        *file_info = self.refresh(context)?;
+        Ok(())
     }
 
     fn write(
         &self,
-        _context: &Handle,
-        _buffer: &[u8],
-        _offset: u64,
-        _write_to_eof: bool,
-        _constrained_io: bool,
-        _file_info: &mut FileInfo,
+        context: &Handle,
+        buffer: &[u8],
+        offset: u64,
+        write_to_eof: bool,
+        constrained_io: bool,
+        file_info: &mut FileInfo,
     ) -> winfsp::Result<u32> {
-        write_protected()
-    }
-
-    fn set_basic_info(
-        &self,
-        _context: &Handle,
-        _file_attributes: u32,
-        _creation_time: u64,
-        _last_access_time: u64,
-        _last_write_time: u64,
-        _last_change_time: u64,
-        _file_info: &mut FileInfo,
-    ) -> winfsp::Result<()> {
-        write_protected()
-    }
-
-    fn set_delete(
-        &self,
-        _context: &Handle,
-        _file_name: &U16CStr,
-        _delete_file: bool,
-    ) -> winfsp::Result<()> {
-        write_protected()
+        let rw = self.writable_file(context)?;
+        let size = vfs(self.fs.metadata(context.id))?.size;
+        let offset = if write_to_eof { size } else { offset };
+        let mut len = buffer.len();
+        if constrained_io {
+            // Paging I/O: never extends the file.
+            if offset >= size {
+                *file_info = self.refresh(context)?;
+                return Ok(0);
+            }
+            len = len.min(usize::try_from(size - offset).unwrap_or(usize::MAX));
+        }
+        let mut done = 0usize;
+        while done < len {
+            let n = vfs(rw.write(context.id, offset + done as u64, &buffer[done..len]))?;
+            if n == 0 {
+                return Err(status(STATUS_DISK_FULL));
+            }
+            done += n;
+        }
+        context.mark_dirty();
+        *file_info = self.refresh(context)?;
+        Ok(done as u32)
     }
 
     fn set_file_size(
         &self,
-        _context: &Handle,
-        _new_size: u64,
-        _set_allocation_size: bool,
-        _file_info: &mut FileInfo,
+        context: &Handle,
+        new_size: u64,
+        set_allocation_size: bool,
+        file_info: &mut FileInfo,
     ) -> winfsp::Result<()> {
-        write_protected()
+        let rw = self.writable_file(context)?;
+        if set_allocation_size {
+            // HFS+ has no preallocation; remember the size for Windows.
+            // A smaller allocation than the file truncates it.
+            if new_size < vfs(self.fs.metadata(context.id))?.size {
+                vfs(rw.set_len(context.id, new_size))?;
+                context.mark_dirty();
+            }
+            self.alloc_map().insert(context.id, new_size);
+        } else {
+            vfs(rw.set_len(context.id, new_size))?;
+            context.mark_dirty();
+        }
+        *file_info = self.refresh(context)?;
+        Ok(())
+    }
+
+    fn set_basic_info(
+        &self,
+        context: &Handle,
+        file_attributes: u32,
+        creation_time: u64,
+        last_access_time: u64,
+        last_write_time: u64,
+        _last_change_time: u64,
+        file_info: &mut FileInfo,
+    ) -> winfsp::Result<()> {
+        let rw = self.rw()?;
+        let meta = vfs(self.fs.metadata(context.id))?;
+        let change = SetAttributes {
+            created: system_time(creation_time),
+            modified: system_time(last_write_time),
+            accessed: system_time(last_access_time),
+            // READONLY, ARCHIVE and the like have no place on HFS+.
+            hidden: self.hidden_change(&meta, file_attributes),
+        };
+        if change.created.is_some()
+            || change.modified.is_some()
+            || change.accessed.is_some()
+            || change.hidden.is_some()
+        {
+            vfs(rw.set_attributes(context.id, &change))?;
+            context.mark_dirty();
+        }
+        *file_info = self.refresh(context)?;
+        Ok(())
+    }
+
+    fn set_delete(
+        &self,
+        context: &Handle,
+        _file_name: &U16CStr,
+        delete_file: bool,
+    ) -> winfsp::Result<()> {
+        self.rw()?;
+        if !delete_file {
+            return Ok(());
+        }
+        if context.id == self.fs.root() {
+            return Err(status(STATUS_CANNOT_DELETE));
+        }
+        if context.kind == FileKind::Directory && !vfs(self.fs.read_dir(context.id))?.is_empty() {
+            return Err(status(STATUS_DIRECTORY_NOT_EMPTY));
+        }
+        // The delete itself happens in `cleanup`.
+        Ok(())
+    }
+
+    fn cleanup(&self, context: &Handle, file_name: Option<&U16CStr>, flags: u32) {
+        let Some(rw) = self.rw.as_deref() else {
+            return;
+        };
+        if flags & CLEANUP_DELETE != 0 {
+            if let Some(name) = file_name {
+                self.delete_on_cleanup(rw, context, name);
+            }
+            self.alloc_map().remove(&context.id);
+        } else if flags & CLEANUP_SET_ALLOCATION_SIZE != 0 {
+            self.alloc_map().remove(&context.id);
+        }
+        // The time flags (FspCleanupSetLastWriteTime and friends) are not
+        // applied: the file system stamps the modification time on every
+        // write itself, and WinFsp sets these flags even after a program
+        // set the time explicitly (a copy that keeps the original's date),
+        // which would overwrite that date with "now".
+        // Conservative: whatever changed through this handle is made
+        // durable when its last handle closes. There is no way to report
+        // a failure here; the next sync or the unmount reports it.
+        if context.dirty.swap(false, Ordering::AcqRel) {
+            let _ = rw.sync();
+        }
+    }
+
+    fn flush(&self, context: Option<&Handle>, file_info: &mut FileInfo) -> winfsp::Result<()> {
+        let rw = self.rw()?;
+        vfs(rw.sync())?;
+        if let Some(h) = context {
+            h.dirty.store(false, Ordering::Release);
+            *file_info = self.refresh(h)?;
+        }
+        Ok(())
     }
 
     fn rename(
         &self,
-        _context: &Handle,
-        _file_name: &U16CStr,
-        _new_file_name: &U16CStr,
-        _replace_if_exists: bool,
+        context: &Handle,
+        file_name: &U16CStr,
+        new_file_name: &U16CStr,
+        replace_if_exists: bool,
     ) -> winfsp::Result<()> {
-        write_protected()
+        let rw = self.rw()?;
+        let old_path = file_name.to_string_lossy();
+        let new_path = new_file_name.to_string_lossy();
+        let (old_dir, old_leaf) = self.resolve_parent(&old_path)?;
+        let entry = vfs(self.lookup(old_dir.entry.id, old_leaf))?
+            .filter(|e| e.id == context.id)
+            .ok_or_else(|| status(STATUS_OBJECT_NAME_NOT_FOUND))?;
+        let (new_dir, new_leaf) = self.resolve_parent(&new_path)?;
+        let new_name = new_mac_name(new_leaf).map_err(|_| status(STATUS_OBJECT_NAME_INVALID))?;
+        if let Some(target) = vfs(self.lookup(new_dir.entry.id, new_leaf))? {
+            if target.id != entry.id {
+                if !replace_if_exists {
+                    return Err(status(STATUS_OBJECT_NAME_COLLISION));
+                }
+                // Windows never replaces a directory by renaming over it.
+                if target.kind == FileKind::Directory {
+                    return Err(status(STATUS_ACCESS_DENIED));
+                }
+            }
+        }
+        vfs(rw.rename(
+            old_dir.entry.id,
+            &entry.name,
+            new_dir.entry.id,
+            &new_name,
+            replace_if_exists,
+        ))?;
+        context.mark_dirty();
+        // Renames are how programs save safely (write a temporary file,
+        // rename it over the original): make it durable now, not at close.
+        vfs(rw.sync())?;
+        context.dirty.store(false, Ordering::Release);
+        Ok(())
     }
 
     fn set_security(
@@ -616,7 +1004,10 @@ impl FileSystemContext for OrchardFs {
         _security_information: u32,
         _modification_descriptor: ModificationDescriptor,
     ) -> winfsp::Result<()> {
-        write_protected()
+        // Mac volumes have no Windows ACLs: every item reports the one
+        // descriptor of the mount. Accepted and ignored on a writable
+        // mount, so that saves which copy ACLs (ReplaceFile) do not fail.
+        self.rw().map(drop)
     }
 
     fn set_volume_label(
@@ -624,7 +1015,8 @@ impl FileSystemContext for OrchardFs {
         _volume_label: &U16CStr,
         _volume_info: &mut VolumeInfo,
     ) -> winfsp::Result<()> {
-        write_protected()
+        self.rw()?;
+        Err(status(STATUS_NOT_SUPPORTED))
     }
 
     fn set_reparse_point(
@@ -633,7 +1025,8 @@ impl FileSystemContext for OrchardFs {
         _file_name: &U16CStr,
         _buffer: &[u8],
     ) -> winfsp::Result<()> {
-        write_protected()
+        self.rw()?;
+        Err(status(STATUS_NOT_SUPPORTED))
     }
 
     fn delete_reparse_point(
@@ -642,7 +1035,8 @@ impl FileSystemContext for OrchardFs {
         _file_name: &U16CStr,
         _buffer: &[u8],
     ) -> winfsp::Result<()> {
-        write_protected()
+        self.rw()?;
+        Err(status(STATUS_NOT_SUPPORTED))
     }
 
     fn set_extended_attributes(
@@ -651,7 +1045,8 @@ impl FileSystemContext for OrchardFs {
         _buffer: &[u8],
         _file_info: &mut FileInfo,
     ) -> winfsp::Result<()> {
-        write_protected()
+        self.rw()?;
+        Err(status(STATUS_EAS_NOT_SUPPORTED))
     }
 }
 
@@ -743,5 +1138,42 @@ mod tests {
         assert_eq!(filetime(Some(t)), FILETIME_UNIX_EPOCH + 10_000_000);
         let before = UNIX_EPOCH - std::time::Duration::from_secs(1);
         assert_eq!(filetime(Some(before)), FILETIME_UNIX_EPOCH - 10_000_000);
+    }
+
+    #[test]
+    fn filetime_back_to_system_time() {
+        // 0, -1 and -2 are "leave it" / time-update control values.
+        assert_eq!(system_time(0), None);
+        assert_eq!(system_time(u64::MAX), None);
+        assert_eq!(system_time(u64::MAX - 1), None);
+        for t in [
+            UNIX_EPOCH,
+            UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+            UNIX_EPOCH + Duration::from_nanos(1_700_000_000_123_456_700),
+            UNIX_EPOCH - Duration::from_secs(86_400 * 365 * 66),
+        ] {
+            assert_eq!(system_time(filetime(Some(t))), Some(t));
+        }
+        // 1601-01-01 itself is the earliest FILETIME.
+        assert!(system_time(1).is_some());
+    }
+
+    #[test]
+    fn normalized_names_only_change_case() {
+        assert!(same_but_case(r"dir\HELLO.txt", r"Dir\hello.txt"));
+        assert!(same_but_case("caf\u{c9}", "caf\u{e9}"));
+        // Typed decomposed, listed composed: not reported (WinFsp would
+        // refuse the open).
+        assert!(!same_but_case("cafe\u{301}", "caf\u{e9}"));
+        assert!(!same_but_case("a", "b"));
+    }
+
+    #[test]
+    fn paths_split_into_parent_and_name() {
+        assert_eq!(split_path(r"\a\b.txt"), (r"\a", "b.txt"));
+        assert_eq!(split_path(r"\b.txt"), ("", "b.txt"));
+        assert_eq!(split_path(r"\dir\"), ("", "dir"));
+        assert_eq!(split_path(r"\"), ("", ""));
+        assert_eq!(split_path(""), ("", ""));
     }
 }

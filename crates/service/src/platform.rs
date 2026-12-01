@@ -2,10 +2,11 @@
 //! the Windows removable storage policy.
 
 use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use orchardfs_vfs::{BlockDevice, Filesystem};
+use orchardfs_vfs::{BlockDevice, Filesystem, FilesystemMut, WritableBlockDevice};
 use orchardfs_winmount::{MountHandle, MountOptions};
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
@@ -15,7 +16,7 @@ use windows::Win32::System::Registry::{
     REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 
-use crate::core::{Platform, UnlockError, Unlocker};
+use crate::core::{DiskSource, MountFs, Platform, UnlockError, Unlocker};
 
 const DRIVE_ICONS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\DriveIcons";
 /// Group Policy "Removable Storage Access" (machine and user parts).
@@ -50,22 +51,72 @@ impl Platform for WindowsPlatform {
 
     fn mount(
         &mut self,
-        fs: Arc<dyn Filesystem>,
+        fs: MountFs,
         letter: char,
         label: &str,
         show_hidden: bool,
         owner: Option<&str>,
     ) -> Result<MountHandle, String> {
-        orchardfs_winmount::mount_with_owner(
-            fs,
-            MountOptions {
-                letter: Some(letter),
-                label: Some(label.to_string()),
-                show_hidden,
-            },
-            owner,
-        )
+        let opts = MountOptions {
+            letter: Some(letter),
+            label: Some(label.to_string()),
+            show_hidden,
+        };
+        match fs {
+            MountFs::ReadOnly(fs) => orchardfs_winmount::mount_with_owner(fs, opts, owner),
+            MountFs::Writable(fs) => orchardfs_winmount::mount_writable(fs, opts, owner),
+        }
         .map_err(|e| e.to_string())
+    }
+
+    fn open_writable(
+        &mut self,
+        source: &DiskSource,
+        id_suffix: &str,
+    ) -> Result<Arc<dyn FilesystemMut>, String> {
+        // A crafted drive must not take the service down: a panic in the
+        // writer's open is a refusal.
+        catch_unwind(AssertUnwindSafe(|| {
+            let dev: Arc<dyn WritableBlockDevice> = match source {
+                DiskSource::Physical(n) => Arc::new(
+                    orchardfs_windisk::PhysicalDisk::open_writable(*n)
+                        .map_err(|e| e.to_string())?,
+                ),
+                DiskSource::Image(path) => {
+                    orchardfs_engine::open_image_rw(path).map_err(|e| e.to_string())?
+                }
+            };
+            orchardfs_engine::open_volume_writable(dev, id_suffix)
+        }))
+        .unwrap_or_else(|_| Err("opening the volume for writing failed".into()))
+    }
+
+    fn sync_mount(&self, mount: &MountHandle) -> Result<(), String> {
+        mount.sync().map_err(|e| e.to_string())
+    }
+
+    fn close_mount(&mut self, mount: MountHandle) -> Result<(), String> {
+        mount.close().map_err(|e| e.to_string())
+    }
+
+    fn reopen_volume(
+        &self,
+        device: &Arc<dyn BlockDevice>,
+        id_suffix: &str,
+    ) -> Result<Arc<dyn Filesystem>, String> {
+        let vols = catch_unwind(AssertUnwindSafe(|| {
+            orchardfs_engine::open_volumes(device.clone())
+        }))
+        .map_err(|_| "reading the volume crashed the reader".to_string())?
+        .map_err(|e| e.to_string())?;
+        let vol = vols
+            .into_iter()
+            .find(|v| v.id_suffix == id_suffix)
+            .ok_or_else(|| "the volume is gone".to_string())?;
+        match (vol.fs, vol.unavailable_reason) {
+            (Some(fs), _) => Ok(fs),
+            (None, reason) => Err(reason.unwrap_or_else(|| "cannot be read".into())),
+        }
     }
 
     fn drive_icon_exists(&self, letter: char) -> bool {
@@ -127,6 +178,10 @@ impl Platform for WindowsPlatform {
         storage_policy_denies()
     }
 
+    fn removable_write_denied(&self) -> bool {
+        storage_policy_denies_writing()
+    }
+
     fn unlocker(&self) -> Unlocker {
         Arc::new(
             |device: &Arc<dyn BlockDevice>,
@@ -169,6 +224,27 @@ pub fn storage_policy_denies() -> bool {
         .iter()
         .filter(|sid| !sid.ends_with("_Classes"))
         .any(|sid| policy_denies(HKEY_USERS, &format!(r"{sid}\{STORAGE_POLICY}")))
+}
+
+/// A policy key denies writing to removable disks: `Deny_All` = 1, or
+/// `{53f5630d-...}\Deny_Write` = 1.
+fn policy_denies_writing(root: HKEY, base: &str) -> bool {
+    reg_dword(root, base, "Deny_All") == Some(1)
+        || reg_dword(root, &format!(r"{base}\{REMOVABLE_DISKS}"), "Deny_Write") == Some(1)
+}
+
+/// The "Removable Storage Access" policy denies writing to removable
+/// disks, for the machine or any signed-in user (see
+/// [`storage_policy_denies`]; a writable Orchard volume is writable by
+/// every user).
+pub fn storage_policy_denies_writing() -> bool {
+    if policy_denies_writing(HKEY_LOCAL_MACHINE, STORAGE_POLICY) {
+        return true;
+    }
+    reg_subkeys(HKEY_USERS)
+        .iter()
+        .filter(|sid| !sid.ends_with("_Classes"))
+        .any(|sid| policy_denies_writing(HKEY_USERS, &format!(r"{sid}\{STORAGE_POLICY}")))
 }
 
 /// Names of the direct subkeys of `key` (at most 4096).

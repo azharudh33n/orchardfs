@@ -15,22 +15,22 @@ use orchardfs_vfs::{BlockDevice, Result};
 use crate::bytes::{be_u32, be_u64, corrupt, dev_read, field};
 use crate::volume::VolumeHeader;
 
-const SECTOR: u64 = 512;
-const JIB_IN_FS: u32 = 0x1;
+pub(crate) const SECTOR: u64 = 512;
+pub(crate) const JIB_IN_FS: u32 = 0x1;
 const JIB_ON_OTHER_DEVICE: u32 = 0x2;
-const JIB_NEED_INIT: u32 = 0x4;
-const JOURNAL_MAGIC: u32 = 0x4A4E_4C78;
-const ENDIAN_MAGIC: u32 = 0x1234_5678;
+pub(crate) const JIB_NEED_INIT: u32 = 0x4;
+pub(crate) const JOURNAL_MAGIC: u32 = 0x4A4E_4C78;
+pub(crate) const ENDIAN_MAGIC: u32 = 0x1234_5678;
 /// Bytes of the journal header covered by its checksum.
-const JHDR_CHECKSUM_LEN: usize = 44;
+pub(crate) const JHDR_CHECKSUM_LEN: usize = 44;
 /// Bytes of a block list header covered by its checksum.
-const BLHDR_CHECKSUM_LEN: usize = 32;
+pub(crate) const BLHDR_CHECKSUM_LEN: usize = 32;
 const MAX_BLOCK_BYTES: u64 = 16 << 20;
 const MAX_BLOCK_LIST: u64 = 1 << 20;
 /// Largest journal (header plus circular buffer) we replay. newfs_hfs
 /// makes journals of 8 to 512 MiB; anything larger is treated as hostile,
 /// because replay may read the whole buffer.
-const MAX_JOURNAL_SIZE: u64 = 1 << 30;
+pub(crate) const MAX_JOURNAL_SIZE: u64 = 1 << 30;
 /// Total replay budget: the sum of the sizes of all journaled blocks
 /// (killed ones included) across every block list. It is checked before
 /// any block data is allocated or read, so it bounds the memory and I/O of
@@ -46,6 +46,13 @@ const JOURNAL_AWARE: [u32; 4] = [0x3130_2E30, 0x4846_534A, 0x4653_4B21, 0x6673_6
 pub struct Overlay {
     inner: Arc<dyn BlockDevice>,
     sectors: BTreeMap<u64, Box<[u8; SECTOR as usize]>>,
+}
+
+impl Overlay {
+    /// The replayed sectors: `(byte offset, data)`, in offset order.
+    pub(crate) fn sectors(&self) -> impl Iterator<Item = (u64, &[u8])> {
+        self.sectors.iter().map(|(&s, d)| (s * SECTOR, &d[..]))
+    }
 }
 
 impl BlockDevice for Overlay {
@@ -71,28 +78,28 @@ impl BlockDevice for Overlay {
 }
 
 /// Journal byte order (Intel Macs write the journal little-endian).
-#[derive(Clone, Copy)]
-enum Endian {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Endian {
     Big,
     Little,
 }
 
 impl Endian {
-    fn u16(self, b: &[u8], off: usize) -> Result<u16> {
+    pub(crate) fn u16(self, b: &[u8], off: usize) -> Result<u16> {
         let f = field(b, off)?;
         Ok(match self {
             Endian::Big => u16::from_be_bytes(f),
             Endian::Little => u16::from_le_bytes(f),
         })
     }
-    fn u32(self, b: &[u8], off: usize) -> Result<u32> {
+    pub(crate) fn u32(self, b: &[u8], off: usize) -> Result<u32> {
         let f = field(b, off)?;
         Ok(match self {
             Endian::Big => u32::from_be_bytes(f),
             Endian::Little => u32::from_le_bytes(f),
         })
     }
-    fn u64(self, b: &[u8], off: usize) -> Result<u64> {
+    pub(crate) fn u64(self, b: &[u8], off: usize) -> Result<u64> {
         let f = field(b, off)?;
         Ok(match self {
             Endian::Big => u64::from_be_bytes(f),
@@ -101,9 +108,41 @@ impl Endian {
     }
 }
 
+impl Endian {
+    pub(crate) fn put_u16(self, b: &mut [u8], off: usize, v: u16) {
+        b[off..off + 2].copy_from_slice(&match self {
+            Endian::Big => v.to_be_bytes(),
+            Endian::Little => v.to_le_bytes(),
+        });
+    }
+    pub(crate) fn put_u32(self, b: &mut [u8], off: usize, v: u32) {
+        b[off..off + 4].copy_from_slice(&match self {
+            Endian::Big => v.to_be_bytes(),
+            Endian::Little => v.to_le_bytes(),
+        });
+    }
+    pub(crate) fn put_u64(self, b: &mut [u8], off: usize, v: u64) {
+        b[off..off + 8].copy_from_slice(&match self {
+            Endian::Big => v.to_be_bytes(),
+            Endian::Little => v.to_le_bytes(),
+        });
+    }
+
+    /// Byte order of a journal header, from its magic numbers.
+    pub(crate) fn detect(hdr: &[u8]) -> Option<Self> {
+        match (be_u32(hdr, 0).ok()?, be_u32(hdr, 4).ok()?) {
+            (JOURNAL_MAGIC, ENDIAN_MAGIC) => Some(Endian::Big),
+            (m, e) if m.swap_bytes() == JOURNAL_MAGIC && e.swap_bytes() == ENDIAN_MAGIC => {
+                Some(Endian::Little)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// TN1150 `calc_checksum`, over `b` with the 4-byte checksum field at
 /// `cksum_off` treated as zero.
-fn checksum(b: &[u8], cksum_off: usize) -> u32 {
+pub(crate) fn checksum(b: &[u8], cksum_off: usize) -> u32 {
     let mut ck: u32 = 0;
     for (i, &byte) in b.iter().enumerate() {
         let byte = if (cksum_off..cksum_off + 4).contains(&i) {

@@ -8,11 +8,13 @@ const tauri = /** @type {any} */ (window).__TAURI__;
 const invoke = tauri.core.invoke;
 const listen = tauri.event.listen;
 
-/** @type {{snapshot: any, page: string, busy: Set<string>, notices: any[], autostart: boolean|null, version: string, connectingSince: number}} */
+/** @type {{snapshot: any, page: string, busy: Set<string>, saving: Set<string>, notices: any[], autostart: boolean|null, version: string, connectingSince: number}} */
 const state = {
   snapshot: { service: { state: "connecting" }, disks: [], settings: null },
   page: location.hash === "#settings" ? "settings" : "drives",
   busy: new Set(),
+  // Busy keys of unmounts and ejects that flush writable volumes ("Saving changes…").
+  saving: new Set(),
   notices: [],
   autostart: null,
   version: "",
@@ -82,6 +84,26 @@ function findVolume(/** @type {string} */ id) {
   return null;
 }
 
+function findDiskOf(/** @type {string} */ volumeId) {
+  return state.snapshot.disks.find((/** @type {any} */ d) => d.volumes.some((/** @type {any} */ v) => v.id === volumeId)) || null;
+}
+
+/** Edit glyph, for everything about write access. */
+const GLYPH_EDIT = "";
+
+/** The service setting that makes write access available at all. */
+const writingAllowed = () => !!(state.snapshot.settings && state.snapshot.settings.allow_writing === true);
+
+/** Mounted with write access. */
+const isWritable = (/** @type {any} */ v) => v.state.state === "mounted" && v.writable === true;
+
+/** Focus a control by its data-key, if it is on the page. */
+function focusKey(/** @type {string} */ key) {
+  const el = /** @type {HTMLElement|null} */ (document.querySelector(`[data-key="${CSS.escape(key)}"]`));
+  if (el) el.focus();
+  return !!el;
+}
+
 // ------------------------------------------------------------------ actions
 
 /**
@@ -111,24 +133,52 @@ function errorText(/** @type {any} */ e) {
   return String(e);
 }
 
-const mount = (/** @type {any} */ v) =>
-  act(`mount:${v.id}`, "mount", { volumeId: v.id }, () => {
-    const now = findVolume(v.id);
-    return now && now.state.state === "mounted" ? `${v.name} mounted at ${now.state.letter}:` : `${v.name} mounted`;
-  });
+const mounted = (/** @type {any} */ v) => {
+  const now = findVolume(v.id);
+  return now && now.state.state === "mounted" ? `${v.name} mounted at ${now.state.letter}:` : `${v.name} mounted`;
+};
 
-const unmount = (/** @type {any} */ v) =>
-  act(`unmount:${v.id}`, "unmount", { volumeId: v.id }, () => `${v.name} unmounted`);
+const mount = (/** @type {any} */ v) =>
+  act(`mount:${v.id}`, "mount", { volumeId: v.id, writable: false }, () => mounted(v));
+
+/** Run an unmount or eject; when it flushes writable volumes, remember that
+ * for the busy label, because the volumes stop being writable before it ends. */
+async function actSaving(/** @type {string} */ key, /** @type {boolean} */ saving, /** @type {string} */ name,
+  /** @type {string} */ cmd, /** @type {any} */ args, /** @type {(result: any) => string} */ done) {
+  if (state.busy.has(key)) return false;
+  if (saving) { state.saving.add(key); announce(`Saving changes to ${name}`); }
+  try { return await act(key, cmd, args, done); } finally { state.saving.delete(key); render(); }
+}
+
+const unmount = (/** @type {any} */ v) => {
+  const saving = isWritable(v);
+  return actSaving(`unmount:${v.id}`, saving, v.name, "unmount", { volumeId: v.id }, () =>
+    saving ? `Changes saved. ${v.name} unmounted` : `${v.name} unmounted`);
+};
 
 /** The service releases the disk, then the app asks Windows to eject it; the
- * command returns the text to show, or fails with the reason Windows gave. */
+ * command returns the text to show, or fails with the reason Windows gave.
+ * A disk with writable volumes first flushes them: the button says so. */
 async function eject(/** @type {any} */ d) {
+  const saving = d.volumes.some(isWritable);
   let text = "";
-  const ok = await act(`eject:${d.id}`, "eject", { diskId: d.id }, (/** @type {any} */ r) => {
+  const ok = await actSaving(`eject:${d.id}`, saving, d.model, "eject", { diskId: d.id }, (/** @type {any} */ r) => {
     text = typeof r === "string" && r ? r : `${d.model} was released.`;
     return "";
   });
-  if (ok) addNotice("success", text);
+  if (ok) addNotice("success", saving ? `Changes saved. ${text}` : text);
+}
+
+/** Ask, then mount writable (unmounted volume) or remount writable (read-only mounted volume). */
+async function requestWriteAccess(/** @type {any} */ v) {
+  const remount = v.state.state === "mounted";
+  const key = remount ? `remount:${v.id}` : `mountw:${v.id}`;
+  const ok = await askConfirm(volumeConsent(v, remount), key);
+  if (!ok) return;
+  const done = remount
+    ? await act(key, "remount", { volumeId: v.id, writable: true }, () => `${v.name} remounted with write access`)
+    : await act(key, "mount", { volumeId: v.id, writable: true }, () => `${mounted(v)} with write access`);
+  if (done) focusKey(`open:${v.id}`);
 }
 
 const openDrive = (/** @type {string} */ letter) =>
@@ -145,10 +195,30 @@ async function setSetting(/** @type {string} */ key, /** @type {boolean} */ valu
   render();
   try {
     await invoke("set_settings", { settings: next });
+    return true;
   } catch (e) {
     state.snapshot = { ...state.snapshot, settings: current };
     addNotice("error", `Couldn't save the setting. ${errorText(e)}`);
+    return false;
   }
+}
+
+/** Set once the user has confirmed the write-access risks; the warning then
+ * does not come back each time the setting is turned on. */
+const WRITE_ACK_KEY = "orchard.writeRisksAcknowledged";
+
+function writeRisksAcknowledged() {
+  try { return localStorage.getItem(WRITE_ACK_KEY) === "1"; } catch { return false; }
+}
+
+async function setAllowWriting(/** @type {boolean} */ on) {
+  if (!on) return setSetting("allow_writing", false);
+  if (!writeRisksAcknowledged()) {
+    render(); // Keep the switch off while the dialog is open.
+    if (!(await askConfirm(writingConsent(), "sw-allow_writing"))) return;
+    try { localStorage.setItem(WRITE_ACK_KEY, "1"); } catch { /* asked again next time */ }
+  }
+  if (await setSetting("allow_writing", true)) announce("Writing to Mac drives is allowed");
 }
 
 async function setAutostart(/** @type {boolean} */ enabled) {
@@ -261,10 +331,104 @@ function initUnlockDialog() {
   el.dialog.addEventListener("cancel", (e) => { e.preventDefault(); closeUnlock(); });
 }
 
+// ------------------------------------------------------ confirmation dialog
+
+/** @typedef {{title: string, body: Node[], ok: string, ack?: string}} Consent */
+
+/** The open confirmation: how to answer it and where focus goes back to. */
+let confirmOpen = /** @type {{resolve: (ok: boolean) => void, returnKey: string}|null} */ (null);
+
+function confirmEls() {
+  const $ = (/** @type {string} */ id) => /** @type {any} */ (document.getElementById(id));
+  return {
+    dialog: /** @type {HTMLDialogElement} */ ($("confirm")), title: $("confirm-title"), body: $("confirm-body"),
+    ackRow: $("confirm-ack-row"), ack: $("confirm-ack"), ackLabel: $("confirm-ack-label"),
+    ok: $("confirm-ok"), cancel: $("confirm-cancel"),
+  };
+}
+
+/** Show a confirmation. Resolves true only on the primary button, after any
+ * required "I understand" box is checked. Focus starts on the safe choice. */
+function askConfirm(/** @type {Consent} */ c, /** @type {string} */ returnKey) {
+  if (confirmOpen) return Promise.resolve(false);
+  const el = confirmEls();
+  el.title.textContent = c.title;
+  el.body.replaceChildren(...c.body);
+  el.ackRow.hidden = !c.ack;
+  el.ackLabel.textContent = c.ack || "";
+  el.ack.checked = false;
+  el.ok.textContent = c.ok;
+  el.ok.disabled = !!c.ack;
+  return new Promise((resolve) => {
+    confirmOpen = { resolve, returnKey };
+    el.dialog.showModal();
+    (c.ack ? el.ack : el.cancel).focus();
+  });
+}
+
+function closeConfirm(/** @type {boolean} */ ok) {
+  const el = confirmEls();
+  const open = confirmOpen;
+  confirmOpen = null;
+  if (el.dialog.open) el.dialog.close();
+  if (!open) return;
+  // The page may have re-rendered behind the dialog: find the control again.
+  focusKey(open.returnKey);
+  open.resolve(ok);
+}
+
+function initConfirmDialog() {
+  const el = confirmEls();
+  el.ack.addEventListener("change", () => { el.ok.disabled = !el.ack.checked; });
+  el.dialog.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!el.ok.disabled) closeConfirm(true);
+  });
+  el.cancel.addEventListener("click", () => closeConfirm(false));
+  el.dialog.addEventListener("cancel", (e) => { e.preventDefault(); closeConfirm(false); });
+}
+
+const callout = (/** @type {string} */ strong, /** @type {string} */ text) =>
+  h("div", { class: "callout" }, glyph(G.warning), h("p", null, h("strong", null, strong), text));
+
+/** Turning on "Allow writing" the first time. */
+function writingConsent() {
+  return /** @type {Consent} */ ({
+    title: "Allow writing to Mac drives?",
+    body: [
+      h("p", null, "Writing is experimental. If something goes wrong, a drive can be damaged so that a Mac can't open it, and files on it can be lost."),
+      callout("Back up your drive first.", "Copy the files you care about to another drive before you change anything on a Mac drive."),
+      h("p", null, "Drives still open read-only. You choose write access for each drive, and you eject it in Orchard before you unplug it."),
+      h("button", { class: "link-btn", type: "button", "data-key": "link-writing", onclick: () => openLink("writing") },
+        "Read about writing to Mac drives"),
+    ],
+    ack: "I understand the risks",
+    ok: "Allow writing",
+  });
+}
+
+/** Write access for one volume. */
+function volumeConsent(/** @type {any} */ v, /** @type {boolean} */ remount) {
+  const disk = findDiskOf(v.id);
+  const where = disk ? `${v.name} (${disk.model})` : v.name;
+  const letter = remount ? `${v.state.letter}:` : "";
+  return /** @type {Consent} */ ({
+    title: remount ? `Remount ${v.name} writable?` : `Mount ${v.name} with write access?`,
+    body: [
+      h("p", null, `Orchard will be able to change, add and delete files on ${where}. Writing is experimental.`),
+      callout("Back up this drive first.", "If something goes wrong, files on it can be lost."),
+      remount ? h("p", null, `Orchard unmounts ${letter} and mounts it again with write access. Close any files that are open from ${letter} first.`) : null,
+      h("p", null, "Eject the drive in Orchard before you unplug it, so that your changes are saved."),
+    ].filter(Boolean),
+    ok: remount ? "Remount writable" : "Mount with write access",
+  });
+}
+
 // ------------------------------------------------------------------ views
 
-function button(/** @type {{label: string, busyLabel?: string, key: string, accent?: boolean, icon?: string, aria?: string, onclick: () => void}} */ o) {
+function button(/** @type {{label: string, busyLabel?: string, key: string, accent?: boolean, icon?: string, aria?: string, spinner?: boolean, onclick: () => void}} */ o) {
   const busy = state.busy.has(o.key);
+  const lead = busy && o.spinner ? h("span", { class: "ring small", "aria-hidden": "true" }) : o.icon ? glyph(o.icon) : null;
   return h("button", {
     class: `btn${o.accent ? " accent" : ""}`,
     type: "button",
@@ -273,7 +437,35 @@ function button(/** @type {{label: string, busyLabel?: string, key: string, acce
     "aria-busy": busy ? "true" : null,
     disabled: busy,
     onclick: o.onclick,
-  }, o.icon ? glyph(o.icon) : null, busy && o.busyLabel ? o.busyLabel : o.label);
+  }, lead, busy && o.busyLabel ? o.busyLabel : o.label);
+}
+
+/** Read-only / Writable, on every mounted volume. Text and glyph, not colour alone. */
+function accessBadge(/** @type {any} */ v) {
+  if (isWritable(v)) return h("span", { class: "badge writable" }, glyph(GLYPH_EDIT), "Writable");
+  return h("span", { class: "badge", title: v.write_refusal ? `Can't write: ${v.write_refusal}` : null }, "Read-only");
+}
+
+/** Under the volume: why it can't be written, or the action that makes it writable.
+ * Shown only while writing is allowed in Settings. */
+function writeLine(/** @type {any} */ v) {
+  const s = v.state.state;
+  if (!writingAllowed() || !["mounted", "unmounted", "locked"].includes(s) || isWritable(v)) return null;
+  if (v.write_refusal) {
+    return h("p", { class: "caption write-note" }, glyph(G.info), h("span", null, `Can't write: ${v.write_refusal}`));
+  }
+  if (s === "locked") return null;
+  const remount = s === "mounted";
+  const key = remount ? `remount:${v.id}` : `mountw:${v.id}`;
+  const busy = state.busy.has(key);
+  const label = busy ? (remount ? "Remounting…" : "Mounting…") : remount ? "Remount writable…" : "Mount with write access…";
+  return h("div", { class: "vol-write" },
+    h("button", {
+      class: "link-btn", type: "button", "data-key": key,
+      "aria-label": busy ? null : remount ? `Remount ${v.name} writable` : `Mount ${v.name} with write access`,
+      "aria-busy": busy ? "true" : null, disabled: busy || state.busy.has(`mount:${v.id}`) || state.busy.has(`unmount:${v.id}`),
+      onclick: () => requestWriteAccess(v),
+    }, glyph(GLYPH_EDIT), h("span", { class: "label" }, label)));
 }
 
 function infobars() {
@@ -298,10 +490,12 @@ function volumeRow(/** @type {any} */ v) {
   let tile, stateLine, actions = [];
   if (mounted) {
     tile = h("div", { class: "tile mounted", "aria-hidden": "true" }, `${s.letter}:`);
-    stateLine = h("span", { class: "state-text mounted" }, `Mounted at ${s.letter}:`);
+    stateLine = h("span", { class: "state-group" },
+      h("span", { class: "state-text mounted" }, `Mounted at ${s.letter}:`), accessBadge(v));
+    const saving = state.saving.has(`unmount:${v.id}`);
     actions = [
       button({ label: "Open in Explorer", key: `open:${v.id}`, accent: true, aria: `Open ${v.name} (${s.letter}:) in File Explorer`, onclick: () => openDrive(s.letter) }),
-      button({ label: "Unmount", busyLabel: "Unmounting…", key: `unmount:${v.id}`, aria: `Unmount ${v.name}`, onclick: () => unmount(v) }),
+      button({ label: "Unmount", busyLabel: saving ? "Saving changes…" : "Unmounting…", spinner: saving, key: `unmount:${v.id}`, aria: `Unmount ${v.name}`, onclick: () => unmount(v) }),
     ];
   } else if (s.state === "locked") {
     tile = h("div", { class: "tile locked", "aria-hidden": "true" }, glyph(G.lock));
@@ -332,7 +526,8 @@ function volumeRow(/** @type {any} */ v) {
     h("div", { class: "vol-info" },
       h("div", { class: "vol-line" }, h("span", { class: "vol-name" }, v.name), h("span", { class: "vol-fs" }, fs)),
       h("div", { class: "vol-state" }, stateLine, usage),
-      reason ? h("p", { class: "caption reason" }, reason) : null),
+      reason ? h("p", { class: "caption reason" }, reason) : null,
+      writeLine(v)),
     actions.length ? h("div", { class: "vol-actions" }, actions) : null);
 }
 
@@ -345,8 +540,17 @@ function diskCard(/** @type {any} */ d) {
       h("div", { class: "disk-title" },
         h("h2", { class: "disk-name", id: headingId }, d.model),
         h("p", { class: "caption" }, `${formatSize(d.size_bytes)} ${kind}`)),
-      button({ label: "Eject", busyLabel: "Ejecting…", key: `eject:${d.id}`, icon: G.eject, aria: `Eject ${d.model}`, onclick: () => eject(d) })),
+      ejectButton(d)),
     h("ul", { class: "volumes" }, d.volumes.map(volumeRow)));
+}
+
+function ejectButton(/** @type {any} */ d) {
+  const key = `eject:${d.id}`;
+  const saving = state.saving.has(key);
+  return button({
+    label: "Eject", busyLabel: saving ? "Saving changes…" : "Ejecting…", spinner: saving,
+    key, icon: G.eject, aria: `Eject ${d.model}`, onclick: () => eject(d),
+  });
 }
 
 const ART_DRIVE = `<svg viewBox="0 0 200 120" aria-hidden="true">
@@ -462,6 +666,13 @@ function settingsPage() {
         desc: "Show a notification with the drive letter when a volume is mounted.",
         checked: val("notify_on_mount", true), disabled: !connected, onchange: (v) => setSetting("notify_on_mount", v),
       })),
+    h("h2", { class: "section-title" }, "Writing"),
+    h("div", { class: "cards" },
+      toggleCard({
+        icon: GLYPH_EDIT, key: "allow_writing", title: "Allow writing to Mac drives (experimental)",
+        desc: "Drives open read-only. Turn this on to choose write access for a drive. Back up the drive first.",
+        checked: val("allow_writing", false) === true, disabled: !connected, onchange: setAllowWriting,
+      })),
     h("h2", { class: "section-title" }, "Startup"),
     h("div", { class: "cards" },
       toggleCard({
@@ -551,6 +762,7 @@ function onSnapshot(/** @type {any} */ snap) {
 
 async function main() {
   initUnlockDialog();
+  initConfirmDialog();
   for (const a of document.querySelectorAll(".nav-item")) {
     a.addEventListener("click", (e) => {
       e.preventDefault();

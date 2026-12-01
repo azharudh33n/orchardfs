@@ -102,13 +102,14 @@ fn label(s: &str) -> String {
     s.replace('&', "&&")
 }
 
-fn mounted(snap: &Snapshot) -> Vec<(char, String)> {
-    let mut v: Vec<(char, String)> = snap
+/// Mounted volumes as (letter, name, writable), by letter.
+fn mounted(snap: &Snapshot) -> Vec<(char, String, bool)> {
+    let mut v: Vec<(char, String, bool)> = snap
         .disks
         .iter()
         .flat_map(|d| &d.volumes)
         .filter_map(|v| match v.state {
-            VolumeState::Mounted { letter } => Some((letter, v.name.clone())),
+            VolumeState::Mounted { letter } => Some((letter, v.name.clone(), v.writable)),
             _ => None,
         })
         .collect();
@@ -118,12 +119,19 @@ fn mounted(snap: &Snapshot) -> Vec<(char, String)> {
 
 fn tooltip(snap: &Snapshot) -> String {
     match &snap.service {
-        ServiceState::Connected { .. } => match mounted(snap).len() {
-            0 if snap.disks.is_empty() => "Orchard: no Mac drives".into(),
-            0 => "Orchard: no volumes open".into(),
-            1 => "Orchard: 1 volume open".into(),
-            n => format!("Orchard: {n} volumes open"),
-        },
+        ServiceState::Connected { .. } => {
+            let open = mounted(snap);
+            let text = match open.len() {
+                0 if snap.disks.is_empty() => "Orchard: no Mac drives".to_string(),
+                0 => "Orchard: no volumes open".to_string(),
+                1 => "Orchard: 1 volume open".to_string(),
+                n => format!("Orchard: {n} volumes open"),
+            };
+            match open.iter().filter(|(_, _, writable)| *writable).count() {
+                0 => text,
+                n => format!("{text}, {n} writable"),
+            }
+        }
         ServiceState::Connecting => "Orchard: connecting".into(),
         ServiceState::Disconnected { .. } => "Orchard: service not running".into(),
     }
@@ -142,11 +150,13 @@ fn build_menu(app: &AppHandle, snap: &Snapshot) -> tauri::Result<Menu<Wry>> {
         }
         ServiceState::Connected { .. } => {
             let open = mounted(snap);
-            for (letter, name) in &open {
-                b = b.text(
-                    format!("open:{letter}"),
-                    label(&format!("Open {letter}: {name}")),
-                );
+            for (letter, name, writable) in &open {
+                let text = if *writable {
+                    format!("Open {letter}: {name} — writable")
+                } else {
+                    format!("Open {letter}: {name}")
+                };
+                b = b.text(format!("open:{letter}"), label(&text));
             }
             if !open.is_empty() {
                 b = b.separator();

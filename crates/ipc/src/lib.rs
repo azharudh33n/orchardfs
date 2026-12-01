@@ -24,6 +24,13 @@ pub enum Request {
     Mount {
         volume_id: String,
         letter: Option<char>,
+        /// Mount with write access. The service refuses unless
+        /// [`Settings::allow_writing`] is on and the volume has no
+        /// [`Volume::write_refusal`]. The app sends `true` only after the
+        /// user confirmed writing for this mount. Absent (older apps):
+        /// read-only.
+        #[serde(default)]
+        writable: bool,
     },
     Unmount {
         volume_id: String,
@@ -119,6 +126,14 @@ pub struct Volume {
     pub free_bytes: u64,
     pub encrypted: bool,
     pub state: VolumeState,
+    /// Mounted with write access. Absent in messages from older services.
+    #[serde(default)]
+    pub writable: bool,
+    /// Why this volume can't be mounted with write access (unsupported file
+    /// system or feature), or `None` when it can. Absent in messages from
+    /// older services.
+    #[serde(default)]
+    pub write_refusal: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +167,11 @@ pub struct Settings {
     pub notify_on_mount: bool,
     /// Show hidden Mac files (names starting with `.`, Finder-hidden).
     pub show_hidden_files: bool,
+    /// Allow mounting volumes with write access (experimental). Off by
+    /// default; each writable mount still needs [`Request::Mount`] with
+    /// `writable: true`. Absent in older settings files and apps: off.
+    #[serde(default)]
+    pub allow_writing: bool,
 }
 
 impl Default for Settings {
@@ -160,6 +180,7 @@ impl Default for Settings {
             auto_mount: true,
             notify_on_mount: true,
             show_hidden_files: false,
+            allow_writing: false,
         }
     }
 }
@@ -204,6 +225,7 @@ mod tests {
         let req = Request::Mount {
             volume_id: "disk3/p2/v0".into(),
             letter: Some('M'),
+            writable: true,
         };
         write_message(&mut buf, &req).unwrap();
         write_message(&mut buf, &Request::ListDisks).unwrap();
@@ -226,11 +248,51 @@ mod tests {
             free_bytes: 0,
             encrypted: false,
             state: VolumeState::Mounted { letter: 'M' },
+            writable: false,
+            write_refusal: Some("APFS writing is not supported yet".into()),
         };
         assert_eq!(
             serde_json::to_string(&v).unwrap(),
-            r#"{"id":"d/v","name":"Mac SSD","fs":"apfs","size_bytes":1,"free_bytes":0,"encrypted":false,"state":{"state":"mounted","letter":"M"}}"#
+            r#"{"id":"d/v","name":"Mac SSD","fs":"apfs","size_bytes":1,"free_bytes":0,"encrypted":false,"state":{"state":"mounted","letter":"M"},"writable":false,"write_refusal":"APFS writing is not supported yet"}"#
         );
+    }
+
+    #[test]
+    fn write_fields_are_optional_on_the_wire() {
+        // Messages from v0.1 apps and services, and v0.1 settings files.
+        let mount: Request =
+            serde_json::from_str(r#"{"type":"mount","volume_id":"disk3/p1","letter":null}"#)
+                .unwrap();
+        assert_eq!(
+            mount,
+            Request::Mount {
+                volume_id: "disk3/p1".into(),
+                letter: None,
+                writable: false,
+            }
+        );
+        let writable: Request = serde_json::from_str(
+            r#"{"type":"mount","volume_id":"disk3/p1","letter":"m","writable":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(writable, Request::Mount { writable: true, .. }));
+
+        let old_volume = r#"{"id":"d/v","name":"A","fs":"hfs_plus","size_bytes":1,"free_bytes":0,"encrypted":false,"state":{"state":"unmounted"}}"#;
+        let v: Volume = serde_json::from_str(old_volume).unwrap();
+        assert!(!v.writable);
+        assert_eq!(v.write_refusal, None);
+
+        let old_settings =
+            r#"{"auto_mount":true,"notify_on_mount":false,"show_hidden_files":true}"#;
+        let s: Settings = serde_json::from_str(old_settings).unwrap();
+        assert!(!s.allow_writing);
+        assert!(!Settings::default().allow_writing, "writing is opt-in");
+        let json = serde_json::to_string(&Settings {
+            allow_writing: true,
+            ..s
+        })
+        .unwrap();
+        assert!(json.contains(r#""allow_writing":true"#), "{json}");
     }
 
     #[test]

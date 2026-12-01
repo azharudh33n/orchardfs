@@ -45,6 +45,9 @@ pub enum Command {
         event: DeviceEvent,
         done: Option<Sender<()>>,
     },
+    /// Sync every writable mount (the system is about to sleep). `done` is
+    /// signalled afterwards.
+    Sync(Option<Sender<()>>),
     /// Unmount everything and stop the worker.
     Shutdown,
 }
@@ -201,6 +204,12 @@ impl<P: Platform> Worker<P> {
         while let Some(cmd) = self.next_command(&rx) {
             match cmd {
                 Command::Shutdown => break,
+                Command::Sync(done) => {
+                    self.core.sync_writable();
+                    if let Some(done) = done {
+                        let _ = done.send(());
+                    }
+                }
                 Command::Request(req, caller, reply) => self.request(req, caller, reply),
                 Command::UnlockDone {
                     job,
@@ -419,6 +428,7 @@ impl<P: Platform> Worker<P> {
                     .unwrap_or_else(|| format!("Disk {number}")),
                 size: device.size(),
                 removable: info.as_ref().is_some_and(|i| i.is_external()),
+                image: None,
                 device,
                 volumes,
             },
@@ -455,6 +465,7 @@ impl<P: Platform> Worker<P> {
                 ),
                 size: device.size(),
                 removable: true,
+                image: Some(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())),
                 device,
                 volumes,
             },

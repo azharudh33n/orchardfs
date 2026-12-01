@@ -1,6 +1,6 @@
 [package]
 name = "orchardfs-hfsplus"
-description = "Read-only HFS+ / HFSX filesystem reader for Orchard"
+description = "HFS+ / HFSX filesystem reader and opt-in writer for Orchard"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

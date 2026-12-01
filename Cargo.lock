@@ -3009,6 +3009,8 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "orchardfs-engine",
+ "orchardfs-hfsplus",
+ "orchardfs-partition",
  "orchardfs-vfs",
  "proptest",
  "serde_json",
@@ -3016,6 +3018,22 @@ dependencies = [
  "unicode-normalization",
  "windows 0.61.3",
  "winfsp",
+]
+
+[[package]]
+name = "orchardfs-writetest"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "fs-mac-unicode",
+ "orchardfs-hfsplus",
+ "orchardfs-partition",
+ "orchardfs-vfs",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "unicode-normalization",
 ]
 
 [[package]]

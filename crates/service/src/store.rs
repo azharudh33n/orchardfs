@@ -202,6 +202,7 @@ mod tests {
             auto_mount: false,
             notify_on_mount: false,
             show_hidden_files: true,
+            allow_writing: true,
         };
         store.save_settings(&s).unwrap();
         assert_eq!(store.load_settings(), s);
