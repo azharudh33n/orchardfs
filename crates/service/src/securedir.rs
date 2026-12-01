@@ -436,7 +436,9 @@ impl Dir {
             let h = open_no_follow(
                 &path,
                 (FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | DELETE | SYNCHRONIZE).0,
-                FILE_SHARE_READ,
+                // Let administrators read the log while the service runs.
+                // The ACL still gives standard users read access only.
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
                 OPEN_ALWAYS,
                 FILE_ATTRIBUTE_NORMAL,
             );

@@ -90,7 +90,11 @@
                            Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </Component>
     <Component Id="LogsFolder" Directory="LogsFolder" Guid="940CFEF5-7238-499C-87C1-D8CD7C180C7D">
-      <CreateFolder />
+      <!-- Same protected ACL, applied explicitly: a logs folder that already exists (older
+           install, or created before Orchard) does not pick up the parent's new ACL. -->
+      <CreateFolder>
+        <PermissionEx Sddl="O:SYG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)" />
+      </CreateFolder>
       <RemoveFile Id="RemoveServiceLog" Name="service.log" On="uninstall" />
       <RemoveFile Id="RemoveServiceLogOld" Name="service.log.1" On="uninstall" />
       <RemoveFolder Id="RemoveLogsFolder" On="uninstall" />
