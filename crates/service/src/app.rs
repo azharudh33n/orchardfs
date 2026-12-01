@@ -6,7 +6,11 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use tracing::{error, info};
+use tracing::{error, info, warn};
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::System::EventLog::{
+    DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_WARNING_TYPE,
+};
 use windows_service::service::{
     ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
     ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
@@ -20,7 +24,7 @@ use crate::devices::InterfaceWatch;
 use crate::platform::WindowsPlatform;
 use crate::store::Store;
 use crate::worker::{self, Command, WorkerConfig};
-use crate::{ipc_server, logging};
+use crate::{ipc_server, logging, privileges};
 
 pub const SERVICE_NAME: &str = "OrchardService";
 pub const DISPLAY_NAME: &str = "Orchard Service";
@@ -44,12 +48,56 @@ impl Default for Config {
     }
 }
 
+/// Write a warning to the Windows Application event log (source
+/// `OrchardService`), for problems that may keep the log file from working.
+fn event_log_warning(message: &str) {
+    // SAFETY: the strings are NUL-terminated and outlive the calls; the
+    // handle is deregistered once.
+    unsafe {
+        let Ok(source) = RegisterEventSourceW(PCWSTR::null(), &HSTRING::from(SERVICE_NAME)) else {
+            return;
+        };
+        let text = HSTRING::from(message);
+        let _ = ReportEventW(
+            source,
+            EVENTLOG_WARNING_TYPE,
+            0,
+            1,
+            None,
+            0,
+            Some(&[PCWSTR(text.as_ptr())]),
+            None,
+        );
+        let _ = DeregisterEventSource(source);
+    }
+}
+
+/// Open the data folder and the log. Problems (an unsafe data folder, no
+/// log file) are logged and, for the service, also sent to the event log.
+fn start_logging(config: &Config, console: bool, verbose: bool) -> Store {
+    let (store, store_problem) = Store::open(&config.data_dir);
+    let log_problem = logging::init(store.log_dir().as_deref(), console, verbose);
+    for problem in [store_problem, log_problem].into_iter().flatten() {
+        error!("{problem}");
+        if !console {
+            event_log_warning(&format!("Orchard Service: {problem}"));
+        }
+    }
+    store
+}
+
 /// Run until a [`Command::Shutdown`] arrives on `rx`, then unmount
 /// everything and return.
-pub fn run(config: Config, tx: Sender<Command>, rx: Receiver<Command>) -> io::Result<()> {
+pub fn run(
+    config: Config,
+    store: Store,
+    tx: Sender<Command>,
+    rx: Receiver<Command>,
+) -> io::Result<()> {
     info!(
         version = env!("CARGO_PKG_VERSION"),
         data_dir = %config.data_dir.display(),
+        persistent = store.persistent(),
         pipe = %config.pipe_name,
         "Orchard Service starting"
     );
@@ -67,7 +115,6 @@ pub fn run(config: Config, tx: Sender<Command>, rx: Receiver<Command>) -> io::Re
     } else {
         None
     };
-    let store = Store::new(&config.data_dir);
     let worker = worker::spawn(
         move || Core::new(WindowsPlatform::new(), store),
         WorkerConfig {
@@ -87,14 +134,14 @@ pub fn run(config: Config, tx: Sender<Command>, rx: Receiver<Command>) -> io::Re
 
 /// `orchard-service console`: run in the foreground until Ctrl+C.
 pub fn run_console(config: Config, verbose: bool) -> io::Result<()> {
-    logging::init(&Store::new(&config.data_dir).log_dir(), true, verbose);
+    let store = start_logging(&config, true, verbose);
     let (tx, rx) = mpsc::channel();
     let ctrl_c = tx.clone();
     ctrlc::set_handler(move || {
         let _ = ctrl_c.send(Command::Shutdown);
     })
     .map_err(io::Error::other)?;
-    run(config, tx, rx)
+    run(config, store, tx, rx)
 }
 
 /// `orchard-service run`: hand the process to the Service Control Manager.
@@ -105,14 +152,21 @@ pub fn run_service() -> windows_service::Result<()> {
 define_windows_service!(ffi_service_main, service_main);
 
 fn service_main(_args: Vec<OsString>) {
+    // First, before anything else runs: give up privileges the service
+    // never needs (see `privileges`).
+    let dropped = privileges::drop_unneeded();
     let config = Config::default();
-    logging::init(&Store::new(&config.data_dir).log_dir(), false, false);
-    if let Err(e) = service_body(config) {
+    let store = start_logging(&config, false, false);
+    match dropped {
+        Ok(names) => info!(removed = ?names, "privileges removed"),
+        Err(e) => warn!("cannot remove privileges: {e}"),
+    }
+    if let Err(e) = service_body(config, store) {
         error!("service failed: {e}");
     }
 }
 
-fn service_body(config: Config) -> Result<(), Box<dyn std::error::Error>> {
+fn service_body(config: Config, store: Store) -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = mpsc::channel();
     let stop = tx.clone();
     let status = service_control_handler::register(SERVICE_NAME, move |control| match control {
@@ -140,7 +194,7 @@ fn service_body(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         0,
         Duration::ZERO,
     )?;
-    if let Err(e) = run(config, tx, rx) {
+    if let Err(e) = run(config, store, tx, rx) {
         // Exit without reporting "stopped": the SCM treats this as a crash
         // and applies the recovery actions (restart) set by the installer.
         error!("{e}; exiting so the service restarts");

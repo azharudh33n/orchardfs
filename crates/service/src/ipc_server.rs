@@ -2,38 +2,58 @@
 //!
 //! One accept thread keeps one free pipe instance waiting; each connected
 //! client gets its own thread. Requests go to the worker as
-//! [`Command::Request`]; `Hello` is answered here. After `Subscribe` the
-//! connection only carries events.
+//! [`Command::Request`] together with the client's identity ([`Caller`]);
+//! `Hello` is answered here. After `Subscribe` the connection only carries
+//! events.
 //!
-//! Security: explicit DACL ([`PIPE_SDDL`]), `PIPE_REJECT_REMOTE_CLIENTS`, and
-//! `FILE_FLAG_FIRST_PIPE_INSTANCE` on the first instance, so start-up fails
-//! if another process already owns the pipe name.
+//! Security:
+//!
+//! * Explicit DACL ([`PIPE_SDDL`]): interactive users may connect; only the
+//!   service may create instances. `PIPE_REJECT_REMOTE_CLIENTS`.
+//!   `FILE_FLAG_FIRST_PIPE_INSTANCE` on the first instance, so start-up
+//!   fails if another process already owns the pipe name. The app checks
+//!   in turn that the server is the LocalSystem service before it sends
+//!   anything sensitive.
+//! * Identity: the client's user SID is read by impersonating it
+//!   (`ImpersonateNamedPipeClient` + `OpenThreadToken`, then
+//!   `RevertToSelf`). Identification level is enough for that, so neither
+//!   the app's `SECURITY_IDENTIFICATION` nor a missing
+//!   `SeImpersonatePrivilege` gets in the way.
+//! * Limits: at most [`MAX_CLIENTS`] connections at once; a client must
+//!   send each request line within [`READ_TIMEOUT`] of the server waiting
+//!   for it, or it is disconnected; each event subscriber has a queue of
+//!   [`EVENT_QUEUE`] events and is disconnected when it falls behind.
 
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::{self, BufReader, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use orchardfs_ipc::{read_message, write_message, Request, Response, PROTOCOL_VERSION};
 use tracing::{debug, error, warn};
 use windows::core::HSTRING;
-use windows::Win32::Foundation::{LocalFree, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL};
-use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, HANDLE};
+use windows::Win32::Security::{RevertToSelf, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PeekNamedPipe, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, ImpersonateNamedPipeClient, PeekNamedPipe,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    PIPE_WAIT,
 };
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, OpenThread, OpenThreadToken, THREAD_TERMINATE,
+};
+use windows::Win32::System::IO::CancelSynchronousIo;
 
+use crate::core::Caller;
+use crate::winsec::{self, SecurityDescriptor};
 use crate::worker::Command;
 
 /// Pipe DACL (protected, no inheritance):
@@ -52,46 +72,15 @@ const BUFFER_SIZE: u32 = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often an idle event stream checks that the client is still there.
 const LIVENESS_INTERVAL: Duration = Duration::from_millis(500);
-
-/// A security descriptor allocated by Windows (freed with `LocalFree`).
-struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
-
-// SAFETY: the descriptor is a self-contained buffer that is never modified
-// after creation and is freed once, in Drop.
-unsafe impl Send for SecurityDescriptor {}
-
-impl SecurityDescriptor {
-    fn from_sddl(sddl: &str) -> io::Result<Self> {
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: `sddl` is converted to a NUL-terminated string; `sd` is a
-        // live out-parameter that receives a LocalAlloc'd buffer.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                &HSTRING::from(sddl),
-                SDDL_REVISION_1,
-                &mut sd,
-                None,
-            )
-        }?;
-        Ok(Self(sd))
-    }
-}
-
-impl Drop for SecurityDescriptor {
-    fn drop(&mut self) {
-        // SAFETY: the buffer came from LocalAlloc and is freed only here.
-        unsafe {
-            let _ = LocalFree(Some(HLOCAL(self.0 .0)));
-        }
-    }
-}
+/// Connections served at the same time. Further clients get an error.
+pub const MAX_CLIENTS: usize = 32;
+/// Time a client has to send a complete request line.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Events queued per subscriber before it is disconnected.
+pub const EVENT_QUEUE: usize = 256;
 
 fn create_instance(name: &HSTRING, sd: &SecurityDescriptor, first: bool) -> io::Result<File> {
-    let attrs = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: sd.0 .0,
-        bInheritHandle: false.into(),
-    };
+    let attrs = sd.attributes();
     let mut open_mode = PIPE_ACCESS_DUPLEX;
     if first {
         open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
@@ -134,11 +123,105 @@ fn client_alive(pipe: &File) -> bool {
     unsafe { PeekNamedPipe(HANDLE(pipe.as_raw_handle()), None, 0, None, None, None) }.is_ok()
 }
 
+/// The user on the other end of `pipe`. Must be called after something was
+/// read from the pipe.
+fn client_identity(pipe: &File) -> io::Result<Caller> {
+    // SAFETY: the pipe handle is valid while borrowed.
+    unsafe { ImpersonateNamedPipeClient(HANDLE(pipe.as_raw_handle())) }?;
+    let mut token = HANDLE::default();
+    // SAFETY: the pseudo handle needs no closing; `token` is a live
+    // out-parameter. OpenAsSelf: the service's own rights open the token.
+    let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token) };
+    // Never keep running as the client.
+    // SAFETY: no arguments.
+    if unsafe { RevertToSelf() }.is_err() {
+        error!("RevertToSelf failed; stopping");
+        std::process::abort();
+    }
+    opened?;
+    // SAFETY: a fresh token handle owned by nobody else.
+    let token = unsafe { winsec::own(token) };
+    let h = winsec::handle(&token);
+    Ok(Caller {
+        sid: winsec::token_user_sid(h)?,
+        admin: winsec::token_is_admin(h)?,
+    })
+}
+
+/// Connection threads waiting for a request line, with their deadline. A
+/// reaper thread cancels the blocked read of each thread past its deadline
+/// (`CancelSynchronousIo`), which ends that connection. The pipe handles
+/// are synchronous, so the read cannot be interrupted from the pipe side.
+#[derive(Default)]
+struct Deadlines {
+    next: AtomicU64,
+    /// id -> (connection thread, deadline).
+    map: Mutex<HashMap<u64, (OwnedHandle, Option<Instant>)>>,
+}
+
+impl Deadlines {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, (OwnedHandle, Option<Instant>)>> {
+        self.map.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn reap(&self) {
+        let now = Instant::now();
+        for (thread, deadline) in self.lock().values() {
+            if deadline.is_some_and(|d| d <= now) {
+                debug!("client too slow: disconnecting");
+                // Repeated every tick until the read returns, in case the
+                // thread had not entered it yet. ERROR_NOT_FOUND is fine.
+                // SAFETY: the handle is a live thread handle owned by the map.
+                let _ = unsafe { CancelSynchronousIo(winsec::handle(thread)) };
+            }
+        }
+    }
+}
+
+/// One served connection: counted in `active` and registered in
+/// `deadlines` until dropped.
+struct Conn {
+    id: u64,
+    deadlines: Arc<Deadlines>,
+    active: Arc<AtomicUsize>,
+}
+
+impl Conn {
+    /// Register the calling thread (the connection's thread).
+    fn new(deadlines: Arc<Deadlines>, active: Arc<AtomicUsize>) -> io::Result<Self> {
+        // SAFETY: opens a real handle to the current thread.
+        let thread = unsafe { OpenThread(THREAD_TERMINATE, false, GetCurrentThreadId()) }?;
+        // SAFETY: a fresh handle owned by nobody else.
+        let thread = unsafe { winsec::own(thread) };
+        let id = deadlines.next.fetch_add(1, Ordering::Relaxed);
+        deadlines.lock().insert(id, (thread, None));
+        Ok(Self {
+            id,
+            deadlines,
+            active,
+        })
+    }
+
+    fn set_deadline(&self, deadline: Option<Instant>) {
+        if let Some(entry) = self.deadlines.lock().get_mut(&self.id) {
+            entry.1 = deadline;
+        }
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        self.deadlines.lock().remove(&self.id);
+        self.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// A running server. [`Server::stop`] stops accepting clients.
 pub struct Server {
     name: String,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    reaper: Option<JoinHandle<()>>,
 }
 
 /// Create the pipe `name` and serve it until [`Server::stop`].
@@ -152,14 +235,27 @@ pub fn start(name: &str, tx: Sender<Command>) -> io::Result<Server> {
         )
     })?;
     let stop = Arc::new(AtomicBool::new(false));
+    let deadlines = Arc::new(Deadlines::default());
+    let reaper = {
+        let (stop, deadlines) = (stop.clone(), deadlines.clone());
+        thread::Builder::new()
+            .name("orchard-pipe-reaper".into())
+            .spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(250));
+                    deadlines.reap();
+                }
+            })?
+    };
     let stop2 = stop.clone();
     let thread = thread::Builder::new()
         .name("orchard-pipe".into())
-        .spawn(move || accept_loop(wide, sd, first, tx, stop2))?;
+        .spawn(move || accept_loop(wide, sd, first, tx, stop2, deadlines))?;
     Ok(Server {
         name: name.to_string(),
         stop,
         thread: Some(thread),
+        reaper: Some(reaper),
     })
 }
 
@@ -169,21 +265,45 @@ fn accept_loop(
     mut pipe: File,
     tx: Sender<Command>,
     stop: Arc<AtomicBool>,
+    deadlines: Arc<Deadlines>,
 ) {
+    let active = Arc::new(AtomicUsize::new(0));
     loop {
         if let Err(e) = connect(&pipe) {
             warn!("pipe connect failed: {e}");
         } else if stop.load(Ordering::SeqCst) {
             return;
+        } else if active.fetch_add(1, Ordering::SeqCst) >= MAX_CLIENTS {
+            active.fetch_sub(1, Ordering::SeqCst);
+            warn!("too many Orchard app connections; refusing one");
+            let _ = write_message(
+                &mut pipe,
+                &Response::Error {
+                    message: "the Orchard service is busy (too many connections)".into(),
+                },
+            );
         } else {
             let tx = tx.clone();
-            let _ = thread::Builder::new()
+            let conn_deadlines = deadlines.clone();
+            let conn_active = active.clone();
+            let spawned = thread::Builder::new()
                 .name("orchard-client".into())
                 .spawn(move || {
-                    if let Err(e) = serve_client(pipe, tx) {
+                    let conn = match Conn::new(conn_deadlines, conn_active.clone()) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            conn_active.fetch_sub(1, Ordering::SeqCst);
+                            error!("cannot track a client connection: {e}");
+                            return;
+                        }
+                    };
+                    if let Err(e) = serve_client(&pipe, &conn, tx) {
                         debug!("client connection ended: {e}");
                     }
                 });
+            if spawned.is_err() {
+                active.fetch_sub(1, Ordering::SeqCst);
+            }
         }
         pipe = loop {
             match create_instance(&name, &sd, false) {
@@ -214,13 +334,20 @@ impl Server {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        if let Some(t) = self.reaper.take() {
+            let _ = t.join();
+        }
     }
 }
 
-fn serve_client(pipe: File, tx: Sender<Command>) -> io::Result<()> {
+fn serve_client(pipe: &File, conn: &Conn, tx: Sender<Command>) -> io::Result<()> {
     let mut reader = BufReader::new(pipe);
+    let mut caller: Option<Option<Caller>> = None;
     loop {
-        let req = match read_message::<Request, _>(&mut reader) {
+        conn.set_deadline(Some(Instant::now() + READ_TIMEOUT));
+        let read = read_message::<Request, _>(&mut reader);
+        conn.set_deadline(None);
+        let req = match read {
             Ok(Some(r)) => r,
             Ok(None) => return Ok(()),
             Err(e) if e.kind() == io::ErrorKind::InvalidData => {
@@ -229,7 +356,7 @@ fn serve_client(pipe: File, tx: Sender<Command>) -> io::Result<()> {
                 let resp = Response::Error {
                     message: format!("bad request: {e}"),
                 };
-                return write_message(reader.get_mut(), &resp);
+                return write_message(&mut &*pipe, &resp);
             }
             Err(e) => return Err(e),
         };
@@ -239,42 +366,56 @@ fn serve_client(pipe: File, tx: Sender<Command>) -> io::Result<()> {
                     protocol: PROTOCOL_VERSION,
                     service_version: env!("CARGO_PKG_VERSION").to_string(),
                 };
-                write_message(reader.get_mut(), &resp)?;
+                write_message(&mut &*pipe, &resp)?;
                 if protocol != PROTOCOL_VERSION {
                     warn!(protocol, "client speaks another protocol version");
                     return Ok(());
                 }
             }
             Request::Subscribe => {
-                let (events_tx, events) = mpsc::channel();
+                let (events_tx, events) = mpsc::sync_channel(EVENT_QUEUE);
                 let (ack_tx, ack) = mpsc::channel();
                 if tx.send(Command::Subscribe(events_tx, ack_tx)).is_err()
                     || ack.recv_timeout(REQUEST_TIMEOUT).is_err()
                 {
-                    return write_message(reader.get_mut(), &stopping());
+                    return write_message(&mut &*pipe, &stopping());
                 }
-                let mut pipe = reader.into_inner();
-                write_message(&mut pipe, &Response::Subscribed)?;
+                write_message(&mut &*pipe, &Response::Subscribed)?;
                 loop {
                     match events.recv_timeout(LIVENESS_INTERVAL) {
-                        Ok(ev) => write_message(&mut pipe, &ev)?,
-                        Err(RecvTimeoutError::Timeout) if client_alive(&pipe) => {}
+                        Ok(ev) => write_message(&mut &*pipe, &ev)?,
+                        Err(RecvTimeoutError::Timeout) if client_alive(pipe) => {}
                         Err(_) => return Ok(()),
                     }
                 }
             }
             other => {
-                let (reply_tx, reply) = mpsc::channel();
-                let resp = if tx.send(Command::Request(other, reply_tx)).is_ok() {
-                    reply
-                        .recv_timeout(REQUEST_TIMEOUT)
-                        .unwrap_or_else(|_| stopping())
-                } else {
-                    stopping()
+                let who = caller.get_or_insert_with(|| match client_identity(pipe) {
+                    Ok(c) => Some(c),
+                    Err(e) => {
+                        warn!("cannot identify a pipe client: {e}");
+                        None
+                    }
+                });
+                let resp = match who.clone() {
+                    None => Response::Error {
+                        message: "the Orchard service cannot identify your account".into(),
+                    },
+                    Some(who) => {
+                        let (reply_tx, reply) = mpsc::channel();
+                        if tx.send(Command::Request(other, who, reply_tx)).is_ok() {
+                            reply
+                                .recv_timeout(REQUEST_TIMEOUT)
+                                .unwrap_or_else(|_| stopping())
+                        } else {
+                            stopping()
+                        }
+                    }
                 };
-                write_message(reader.get_mut(), &resp)?;
+                write_message(&mut &*pipe, &resp)?;
             }
         }
+        (&*pipe).flush()?;
     }
 }
 

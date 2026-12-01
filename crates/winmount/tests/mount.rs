@@ -18,7 +18,7 @@ use orchardfs_vfs::{
     DirEntry, Error, FileKind, Filesystem, FsType, Metadata, NodeId, Result, VolumeInfo,
 };
 use orchardfs_winmount::names::to_windows;
-use orchardfs_winmount::{mount, MountOptions};
+use orchardfs_winmount::{mount, mount_with_owner, MountOptions};
 use sha2::{Digest, Sha256};
 
 const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
@@ -319,8 +319,84 @@ fn mount_memory_fs() {
         io::ErrorKind::NotFound
     );
 
+    assert_eq!(filesystem_name(&root), "HFS+", "real file system name");
+
     handle.unmount();
     assert!(fs::metadata(&root).is_err(), "drive gone after unmount");
+}
+
+/// `GetVolumeInformationW` file system name of a drive root.
+fn filesystem_name(root: &Path) -> String {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
+    let mut name = [0u16; 64];
+    // SAFETY: `name` is a live, writable buffer; other outputs are unused.
+    unsafe {
+        GetVolumeInformationW(
+            &HSTRING::from(root.as_os_str()),
+            None,
+            None,
+            None,
+            None,
+            Some(&mut name),
+        )
+    }
+    .expect("GetVolumeInformationW");
+    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    String::from_utf16_lossy(&name[..len])
+}
+
+/// String SID of the user running the test (`whoami /user`).
+fn current_user_sid() -> String {
+    let out = std::process::Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .expect("whoami");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let sid = text.trim().rsplit(',').next().unwrap().trim_matches('"');
+    assert!(sid.starts_with("S-1-"), "{text}");
+    sid.to_string()
+}
+
+/// The test process is elevated (an administrator token).
+fn elevated() -> bool {
+    std::process::Command::new("net")
+        .arg("session")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[test]
+#[ignore = "needs WinFsp; mounts a drive letter"]
+fn owner_only_volume_denies_other_users() {
+    let mut m = MemFs::new();
+    m.add(1, "secret.txt", FileKind::File, b"top secret".to_vec());
+    let m = Arc::new(m);
+
+    // Owned by the current user: readable.
+    let me = current_user_sid();
+    let handle = mount_with_owner(m.clone(), MountOptions::default(), Some(&me)).expect("mount");
+    let root = PathBuf::from(format!("{}:\\", handle.letter()));
+    assert_eq!(fs::read(root.join("secret.txt")).unwrap(), b"top secret");
+    handle.unmount();
+
+    // Owned by another user: access denied (unless this process is an
+    // elevated administrator, which the descriptor also allows).
+    let other = "S-1-5-21-1111111111-2222222222-3333333333-1001";
+    let handle = mount_with_owner(m.clone(), MountOptions::default(), Some(other)).expect("mount");
+    let root = PathBuf::from(format!("{}:\\", handle.letter()));
+    let result = fs::read(root.join("secret.txt"));
+    if elevated() {
+        eprintln!("elevated: administrators may read ({result:?})");
+    } else {
+        let err = result.expect_err("another user's volume must not be readable");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+        assert!(fs::read_dir(&root).is_err(), "directory listing denied too");
+    }
+    handle.unmount();
+
+    // A malformed SID is refused before anything is mounted.
+    assert!(mount_with_owner(m, MountOptions::default(), Some("S-1-5-18)(A;;FA;;;WD)")).is_err());
 }
 
 // ----- real fixtures -------------------------------------------------------

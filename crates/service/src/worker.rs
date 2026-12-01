@@ -2,24 +2,37 @@
 //! handles one [`Command`] at a time.
 
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use orchardfs_engine::{open_image, open_volumes};
+use orchardfs_engine::{open_image, open_volumes, OpenedVolume};
 use orchardfs_ipc::{Event, Request, Response};
-use orchardfs_vfs::BlockDevice;
+use orchardfs_vfs::{BlockDevice, Filesystem};
 use tracing::{debug, error, info, warn};
 
-use crate::core::{request_summary, Core, NewDisk, Platform};
+use crate::core::{
+    log_safe, request_summary, Caller, Core, NewDisk, Platform, UnlockError, UnlockJob,
+};
 use crate::devices::{self, HandleWatch};
 
 pub enum Command {
-    /// An IPC request (not `Hello` or `Subscribe`) and where to answer.
-    Request(Request, Sender<Response>),
-    /// Add an event subscriber; `ack` is signalled once it is registered.
-    Subscribe(Sender<Event>, Sender<()>),
+    /// An IPC request (not `Hello` or `Subscribe`), who sent it, and where
+    /// to answer.
+    Request(Request, Caller, Sender<Response>),
+    /// Add an event subscriber (bounded queue); `ack` is signalled once it
+    /// is registered.
+    Subscribe(SyncSender<Event>, Sender<()>),
+    /// An unlock thread finished; the worker applies the result.
+    UnlockDone {
+        job: UnlockJob,
+        result: Result<Arc<dyn Filesystem>, UnlockError>,
+        letter: Option<char>,
+        caller: Caller,
+        reply: Sender<Response>,
+    },
     /// A disk interface appeared (device interface path).
     DiskArrived(String),
     /// A disk interface went away.
@@ -112,7 +125,16 @@ impl<P: Platform> Worker<P> {
         while let Ok(cmd) = rx.recv() {
             match cmd {
                 Command::Shutdown => break,
-                Command::Request(req, reply) => self.request(req, reply),
+                Command::Request(req, caller, reply) => self.request(req, caller, reply),
+                Command::UnlockDone {
+                    job,
+                    result,
+                    letter,
+                    caller,
+                    reply,
+                } => {
+                    let _ = reply.send(self.core.finish_unlock(job, result, letter, &caller));
+                }
                 Command::Subscribe(events, ack) => {
                     self.core.subscribe(events);
                     let _ = ack.send(());
@@ -138,13 +160,62 @@ impl<P: Platform> Worker<P> {
         info!("stopped");
     }
 
-    fn request(&mut self, req: Request, reply: Sender<Response>) {
-        debug!(request = %request_summary(&req), "request");
+    fn request(&mut self, req: Request, caller: Caller, reply: Sender<Response>) {
+        debug!(request = %request_summary(&req), user = %caller.sid, "request");
         match req {
             Request::Eject { disk_id } => self.eject(&disk_id, reply),
+            Request::Unlock {
+                volume_id,
+                password,
+                letter,
+            } => self.unlock(&volume_id, password, letter, caller, reply),
             other => {
-                let _ = reply.send(self.core.handle(other));
+                let _ = reply.send(self.core.handle(other, &caller));
             }
+        }
+    }
+
+    /// Run the password check (PBKDF2, seconds for a hostile key bag) on
+    /// its own thread, so IPC and device events keep being handled. The
+    /// result comes back as [`Command::UnlockDone`]. One unlock per volume
+    /// at a time.
+    fn unlock(
+        &mut self,
+        volume_id: &str,
+        password: String,
+        letter: Option<char>,
+        caller: Caller,
+        reply: Sender<Response>,
+    ) {
+        let job = match self.core.begin_unlock(volume_id) {
+            Ok(job) => job,
+            Err(resp) => {
+                let _ = reply.send(resp);
+                return;
+            }
+        };
+        let unlocker = self.core.unlocker();
+        let tx = self.tx.clone();
+        let spawned = thread::Builder::new()
+            .name("orchard-unlock".into())
+            .spawn(move || {
+                let result = catch_unwind(AssertUnwindSafe(|| job.run(&unlocker, &password)))
+                    .unwrap_or_else(|_| {
+                        Err(UnlockError::Failed(
+                            "the volume could not be unlocked".into(),
+                        ))
+                    });
+                drop(password);
+                let _ = tx.send(Command::UnlockDone {
+                    job,
+                    result,
+                    letter,
+                    caller,
+                    reply,
+                });
+            });
+        if let Err(e) = spawned {
+            error!("cannot start an unlock thread: {e}");
         }
     }
 
@@ -245,12 +316,8 @@ impl<P: Platform> Worker<P> {
             }
         };
         let device: Arc<dyn BlockDevice> = Arc::new(disk);
-        let volumes = match open_volumes(device.clone()) {
-            Ok(v) => v,
-            Err(e) => {
-                warn!(number, "cannot scan disk: {e}");
-                return;
-            }
+        let Some(volumes) = scan(&device, &id) else {
+            return;
         };
         if volumes.is_empty() {
             debug!(number, "no Mac volumes");
@@ -285,19 +352,21 @@ impl<P: Platform> Worker<P> {
     }
 
     fn add_image(&mut self, path: &Path) {
-        let opened = open_image(path).and_then(|dev| Ok((open_volumes(dev.clone())?, dev)));
-        let (volumes, device) = match opened {
-            Ok(v) => v,
+        let device = match open_image(path) {
+            Ok(d) => d,
             Err(e) => {
                 error!("cannot open image {}: {e}", path.display());
                 return;
             }
         };
+        let id = format!("img{}", self.next_image);
+        let Some(volumes) = scan(&device, &id) else {
+            return;
+        };
         if volumes.is_empty() {
             warn!("no Mac volumes in {}", path.display());
             return;
         }
-        let id = format!("img{}", self.next_image);
         self.next_image += 1;
         self.core.add_disk(
             NewDisk {
@@ -315,5 +384,22 @@ impl<P: Platform> Worker<P> {
             },
             true,
         );
+    }
+}
+
+/// The Mac volumes on `device`. A disk whose structures make the readers
+/// fail or panic is skipped; a panic is caught so that one malicious disk
+/// cannot stop the service.
+fn scan(device: &Arc<dyn BlockDevice>, id: &str) -> Option<Vec<OpenedVolume>> {
+    match catch_unwind(AssertUnwindSafe(|| open_volumes(device.clone()))) {
+        Ok(Ok(v)) => Some(v),
+        Ok(Err(e)) => {
+            warn!(disk = %id, "cannot scan disk: {}", log_safe(&e.to_string()));
+            None
+        }
+        Err(_) => {
+            error!(disk = %id, "reading the disk crashed the reader; disk ignored");
+            None
+        }
     }
 }

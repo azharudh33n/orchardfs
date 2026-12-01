@@ -75,40 +75,83 @@ pub(crate) fn filetime(t: Option<SystemTime>) -> u64 {
     }
 }
 
-/// A fixed self-relative security descriptor: owner and group
-/// BUILTIN\Administrators, protected DACL with one ACE granting Everyone
-/// full access. The volume is read-only (WinFsp `ReadOnlyVolume`), so the
-/// ACL never permits a change; it only avoids access-denied errors where
+const SID_SYSTEM: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+const SID_ADMINS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 0x02, 0, 0];
+const SID_EVERYONE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+
+/// Binary SID for a string SID such as `S-1-5-21-1-2-3-1001`. Strict:
+/// revision 1, a 48-bit authority, 1 to 15 decimal sub-authorities.
+pub(crate) fn parse_sid(s: &str) -> Option<Vec<u8>> {
+    let mut parts = s.strip_prefix("S-1-")?.split('-');
+    let num = |p: &str| -> Option<u64> {
+        if p.is_empty() || p.len() > 15 || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        p.parse().ok()
+    };
+    let authority = num(parts.next()?)?;
+    if authority >= 1 << 48 {
+        return None;
+    }
+    let subs: Vec<u32> = parts
+        .map(|p| num(p).and_then(|n| u32::try_from(n).ok()))
+        .collect::<Option<_>>()?;
+    if subs.is_empty() || subs.len() > 15 {
+        return None;
+    }
+    let mut sid = vec![1u8, subs.len() as u8];
+    sid.extend_from_slice(&authority.to_be_bytes()[2..]);
+    for sub in subs {
+        sid.extend_from_slice(&sub.to_le_bytes());
+    }
+    Some(sid)
+}
+
+/// The self-relative security descriptor every file and directory of a
+/// mounted volume reports. Owner and group: BUILTIN\Administrators.
+/// Protected DACL:
+///
+/// * `owner_sid` `None`: one ACE, Everyone full access (any local user can
+///   read the volume, like a USB stick).
+/// * `owner_sid` `Some(binary SID)`: SYSTEM, Administrators and that user,
+///   full access; nobody else. WinFsp enforces it on every open, so other
+///   users get "access denied".
+///
+/// The volume is read-only (WinFsp `ReadOnlyVolume`), so "full access"
+/// never permits a change; it only avoids access-denied errors where
 /// Windows expects "write protected".
-pub(crate) fn security_descriptor() -> Vec<u8> {
-    const ADMINS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 0x02, 0, 0];
-    const EVERYONE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+pub(crate) fn security_descriptor(owner_sid: Option<&[u8]>) -> Vec<u8> {
     const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
     // SE_SELF_RELATIVE | SE_DACL_PROTECTED | SE_DACL_PRESENT
     const CONTROL: u16 = 0x8000 | 0x1000 | 0x0004;
+    let trustees: Vec<&[u8]> = match owner_sid {
+        None => vec![&SID_EVERYONE],
+        Some(user) => vec![&SID_SYSTEM, &SID_ADMINS, user],
+    };
     let owner = 20u32;
-    let group = owner + ADMINS.len() as u32;
-    let dacl = group + ADMINS.len() as u32;
-    let ace_size = 8 + EVERYONE.len() as u16;
-    let acl_size = 8 + ace_size;
+    let group = owner + SID_ADMINS.len() as u32;
+    let dacl = group + SID_ADMINS.len() as u32;
+    let acl_size: usize = 8 + trustees.iter().map(|s| 8 + s.len()).sum::<usize>();
 
     let mut sd = vec![1u8, 0];
     sd.extend_from_slice(&CONTROL.to_le_bytes());
     for off in [owner, group, 0, dacl] {
         sd.extend_from_slice(&off.to_le_bytes());
     }
-    sd.extend_from_slice(&ADMINS);
-    sd.extend_from_slice(&ADMINS);
-    // ACL header: revision 2, size, one ACE.
+    sd.extend_from_slice(&SID_ADMINS);
+    sd.extend_from_slice(&SID_ADMINS);
+    // ACL header: revision 2, size, ACE count.
     sd.extend_from_slice(&[2, 0]);
-    sd.extend_from_slice(&acl_size.to_le_bytes());
-    sd.extend_from_slice(&1u16.to_le_bytes());
+    sd.extend_from_slice(&(acl_size as u16).to_le_bytes());
+    sd.extend_from_slice(&(trustees.len() as u16).to_le_bytes());
     sd.extend_from_slice(&[0, 0]);
-    // ACCESS_ALLOWED_ACE: type 0, flags 0, size, mask, SID.
-    sd.extend_from_slice(&[0, 0]);
-    sd.extend_from_slice(&ace_size.to_le_bytes());
-    sd.extend_from_slice(&FILE_ALL_ACCESS.to_le_bytes());
-    sd.extend_from_slice(&EVERYONE);
+    for sid in trustees {
+        // ACCESS_ALLOWED_ACE: type 0, flags 0, size, mask, SID.
+        sd.extend_from_slice(&[0, 0]);
+        sd.extend_from_slice(&((8 + sid.len()) as u16).to_le_bytes());
+        sd.extend_from_slice(&FILE_ALL_ACCESS.to_le_bytes());
+        sd.extend_from_slice(sid);
+    }
     sd
 }
 
@@ -153,7 +196,12 @@ struct Resolved {
 }
 
 impl OrchardFs {
-    pub(crate) fn new(fs: Arc<dyn Filesystem>, label: String, show_hidden: bool) -> Self {
+    pub(crate) fn new(
+        fs: Arc<dyn Filesystem>,
+        label: String,
+        show_hidden: bool,
+        sd: Vec<u8>,
+    ) -> Self {
         let info = fs.volume_info();
         Self {
             fs,
@@ -162,7 +210,7 @@ impl OrchardFs {
             free: info.free_bytes,
             case_sensitive: info.case_sensitive,
             show_hidden,
-            sd: security_descriptor(),
+            sd,
         }
     }
 
@@ -604,7 +652,7 @@ mod tests {
 
     #[test]
     fn security_descriptor_layout() {
-        let sd = security_descriptor();
+        let sd = security_descriptor(None);
         assert_eq!(sd.len(), 80);
         assert_eq!(sd[0], 1);
         assert_eq!(u16::from_le_bytes([sd[2], sd[3]]), 0x9004);
@@ -614,6 +662,68 @@ mod tests {
             u16::from_le_bytes([sd[dacl + 2], sd[dacl + 3]]) as usize,
             sd.len() - dacl
         );
+        assert_eq!(&sd[dacl + 16..], SID_EVERYONE);
+    }
+
+    /// ACEs of a descriptor built by [`security_descriptor`]: (mask, SID).
+    fn aces(sd: &[u8]) -> Vec<(u32, Vec<u8>)> {
+        let dacl = u32::from_le_bytes(sd[16..20].try_into().unwrap()) as usize;
+        let count = u16::from_le_bytes([sd[dacl + 4], sd[dacl + 5]]);
+        let mut off = dacl + 8;
+        let mut out = Vec::new();
+        for _ in 0..count {
+            assert_eq!(sd[off], 0, "ACCESS_ALLOWED_ACE");
+            let size = u16::from_le_bytes([sd[off + 2], sd[off + 3]]) as usize;
+            let mask = u32::from_le_bytes(sd[off + 4..off + 8].try_into().unwrap());
+            out.push((mask, sd[off + 8..off + size].to_vec()));
+            off += size;
+        }
+        assert_eq!(off, sd.len());
+        out
+    }
+
+    #[test]
+    fn owner_only_descriptor_excludes_everyone() {
+        let user = parse_sid("S-1-5-21-111-222-333-1001").unwrap();
+        let sd = security_descriptor(Some(&user));
+        let dacl = u32::from_le_bytes(sd[16..20].try_into().unwrap()) as usize;
+        assert_eq!(
+            u16::from_le_bytes([sd[dacl + 2], sd[dacl + 3]]) as usize,
+            sd.len() - dacl
+        );
+        let sids: Vec<Vec<u8>> = aces(&sd).into_iter().map(|(_, s)| s).collect();
+        assert_eq!(
+            sids,
+            [SID_SYSTEM.to_vec(), SID_ADMINS.to_vec(), user.clone()]
+        );
+        assert!(!sids.contains(&SID_EVERYONE.to_vec()));
+        // Protected DACL: nothing is inherited from the drive root.
+        assert_ne!(u16::from_le_bytes([sd[2], sd[3]]) & 0x1000, 0);
+    }
+
+    #[test]
+    fn sid_parsing() {
+        assert_eq!(parse_sid("S-1-5-18").unwrap(), SID_SYSTEM);
+        assert_eq!(parse_sid("S-1-5-32-544").unwrap(), SID_ADMINS);
+        assert_eq!(parse_sid("S-1-1-0").unwrap(), SID_EVERYONE);
+        let u = parse_sid("S-1-5-21-4294967295-1-2-1001").unwrap();
+        assert_eq!(u[1], 5);
+        assert_eq!(u.len(), 8 + 5 * 4);
+        for bad in [
+            "",
+            "S-1-5",
+            "S-2-5-18",
+            "S-1-5-18-",
+            "S-1-5--18",
+            "S-1-5-4294967296",
+            "S-1-5-18)(A;;FA;;;WD)",
+            "S-1-5- 18",
+            "S-1-5-+18",
+            "S-1-281474976710656-1",
+            "S-1-5-1-2-3-4-5-6-7-8-9-10-11-12-13-14-15-16",
+        ] {
+            assert!(parse_sid(bad).is_none(), "{bad:?}");
+        }
     }
 
     #[test]

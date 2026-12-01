@@ -37,9 +37,17 @@
     <!-- 1 = add the install folder to the system PATH (default), 0 = do not. -->
     <Property Id="ADD_TO_PATH" Value="1" Secure="yes" />
 
-    <!-- Keep a custom install folder across major upgrades. -->
-    <Property Id="INSTALLFOLDER" Secure="yes">
-      <RegistrySearch Id="PreviousInstallDir" Root="HKLM" Key="SOFTWARE\Orchard" Name="InstallDir" Type="raw" Bitness="always64" />
+    <!--
+      The install folder is always [ProgramFiles64Folder]Orchard. It cannot be changed
+      (no ConfigurableDirectory, and InstallFolder is a private property, so a command line
+      INSTALLFOLDER=... has no effect): the LocalSystem service runs from it, and a folder
+      created elsewhere (C:\Orchard, D:\Tools) would inherit an ACL that lets standard users
+      replace the service binary. Upgrades from a custom folder move to Program Files.
+    -->
+
+    <!-- Data folder path for RemoveFolderEx at uninstall (written below). -->
+    <Property Id="ORCHARDDATADIR">
+      <RegistrySearch Id="OrchardDataDir" Root="HKLM" Key="SOFTWARE\Orchard" Name="DataDir" Type="raw" Bitness="always64" />
     </Property>
 
     <!-- WinFsp is a prerequisite. OrchardSetup.exe (Bundle.wxs) installs it first. -->
@@ -50,11 +58,45 @@
             Message="Orchard needs WinFsp 2.2 or later. Run OrchardSetup.exe, which installs WinFsp for you, or install WinFsp from https://winfsp.dev and run this installer again." />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="Orchard" />
+      <Directory Id="InstallFolder" Name="Orchard" />
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DataFolder" Name="Orchard">
+        <Directory Id="LogsFolder" Name="logs" />
+      </Directory>
+    </StandardDirectory>
 
-    <ComponentGroup Id="OrchardFiles" Directory="INSTALLFOLDER">
+    <!--
+      %ProgramData%\Orchard: settings.json, state.json, logs\. Written by the LocalSystem
+      service, so standard users must not be able to create or change anything in it.
+      Protected DACL (no inheritance from %ProgramData%, where Users may create folders):
+      SYSTEM and Administrators full control, Users read. Owner SYSTEM, which also takes
+      over a folder that a standard user created before the install. logs\ inherits the
+      same ACL. The service checks all of this again before every write (crates/service,
+      securedir.rs) and creates the folders the same way when they are missing.
+    -->
+    <Component Id="DataFolderAcl" Directory="DataFolder" Guid="956B4E4C-A844-4C7C-8FA2-F50647FE543D">
+      <CreateFolder>
+        <PermissionEx Sddl="O:SYG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)" />
+      </CreateFolder>
+      <RegistryValue Root="HKLM" Key="SOFTWARE\Orchard" Name="DataDir" Type="string" Value="[DataFolder]" KeyPath="yes" />
+      <!-- Uninstall and upgrade: state and temporary files go; settings.json stays for the new version. -->
+      <RemoveFile Id="RemoveStateJson" Name="state.json" On="uninstall" />
+      <RemoveFile Id="RemoveTempFiles" Name="*.tmp" On="uninstall" />
+      <!-- Real uninstall only (not the removal of the old version during an upgrade): everything,
+           settings.json included. -->
+      <util:RemoveFolderEx Id="RemoveDataFolder" On="uninstall" Property="ORCHARDDATADIR"
+                           Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </Component>
+    <Component Id="LogsFolder" Directory="LogsFolder" Guid="940CFEF5-7238-499C-87C1-D8CD7C180C7D">
+      <CreateFolder />
+      <RemoveFile Id="RemoveServiceLog" Name="service.log" On="uninstall" />
+      <RemoveFile Id="RemoveServiceLogOld" Name="service.log.1" On="uninstall" />
+      <RemoveFolder Id="RemoveLogsFolder" On="uninstall" />
+    </Component>
+
+    <ComponentGroup Id="OrchardFiles" Directory="InstallFolder">
       <Component Id="CliExe">
         <File Id="OrchardCliExe" Source="$(var.BinDir)\orchard.exe" KeyPath="yes" />
       </Component>
@@ -72,13 +114,13 @@
                         Vital="yes">
           <util:ServiceConfig FirstFailureActionType="restart"
                               SecondFailureActionType="restart"
-                              ThirdFailureActionType="none"
+                              ThirdFailureActionType="restart"
                               RestartServiceDelayInSeconds="10"
                               ResetPeriodInDays="1" />
         </ServiceInstall>
         <!-- Stop on install too, so a major upgrade or repair can replace the binary. -->
         <ServiceControl Id="OrchardServiceControl" Name="OrchardService" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
-        <RegistryValue Root="HKLM" Key="SOFTWARE\Orchard" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Orchard" Name="InstallDir" Type="string" Value="[InstallFolder]" />
         <RegistryValue Root="HKLM" Key="SOFTWARE\Orchard" Name="Version" Type="string" Value="$(var.Version)" />
       </Component>
 
@@ -88,7 +130,7 @@
                     Directory="ProgramMenuFolder"
                     Name="Orchard"
                     Description="Open Mac drives in File Explorer"
-                    WorkingDirectory="INSTALLFOLDER"
+                    WorkingDirectory="InstallFolder"
                     Icon="Orchard.ico">
             <!-- Toast notifications need a shortcut with an AppUserModelID. -->
             <ShortcutProperty Key="System.AppUserModel.ID" Value="Orchard.App" />
@@ -106,14 +148,16 @@
       <File Id="ThirdPartyNotices" Source="$(var.InstallerDir)\THIRD-PARTY-NOTICES.txt" Name="THIRD-PARTY-NOTICES.txt" />
     </ComponentGroup>
 
-    <Component Id="PathEntry" Directory="INSTALLFOLDER">
-      <Environment Id="OrchardPath" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" System="yes" Permanent="no" />
+    <Component Id="PathEntry" Directory="InstallFolder">
+      <Environment Id="OrchardPath" Name="PATH" Value="[InstallFolder]" Action="set" Part="last" System="yes" Permanent="no" />
       <RegistryValue Root="HKLM" Key="SOFTWARE\Orchard" Name="AddedToPath" Type="integer" Value="1" KeyPath="yes" />
     </Component>
 
     <Feature Id="Main" Title="Orchard" Description="The Orchard app, the Orchard Service and the orchard command-line tool."
-             Level="1" AllowAbsent="no" Display="expand" ConfigurableDirectory="INSTALLFOLDER">
+             Level="1" AllowAbsent="no" Display="expand">
       <ComponentGroupRef Id="OrchardFiles" />
+      <ComponentRef Id="DataFolderAcl" />
+      <ComponentRef Id="LogsFolder" />
 
       <Feature Id="AddToPath" Title="Add to PATH" Description="Lets you run the orchard command from any terminal."
                Level="1" AllowAbsent="yes">

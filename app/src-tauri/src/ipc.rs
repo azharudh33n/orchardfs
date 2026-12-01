@@ -4,10 +4,20 @@
 //! response. A background thread keeps one more connection open with
 //! `Subscribe`, mirrors the service state into a [`Snapshot`], forwards it to
 //! the frontend and reconnects with backoff when the service goes away.
+//!
+//! Server check: every connection is opened with
+//! `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` (the server can learn
+//! who we are but cannot act as us), and before anything is sent the app
+//! checks that the process serving the pipe runs as LocalSystem
+//! ([`verify_server`]). While the service is stopped any local program could
+//! create a pipe with the same name; such a server never gets a request,
+//! least of all an unlock password.
 
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::thread;
@@ -22,6 +32,10 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const ERROR_FILE_NOT_FOUND: i32 = 2;
 const ERROR_PIPE_BUSY: i32 = 231;
+/// `SECURITY_IDENTIFICATION` (std adds `SECURITY_SQOS_PRESENT`).
+const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+/// The service as registered by the installer.
+const SERVICE_NAME: &str = "OrchardService";
 
 /// A stuck service must not leave a button spinning forever.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -39,6 +53,8 @@ pub enum IpcError {
     Protocol(String),
     /// The service refused the request (`Response::Error`).
     Service(String),
+    /// The pipe is served by a program that is not the Orchard service.
+    Untrusted(String),
     Io(io::Error),
 }
 
@@ -47,6 +63,12 @@ impl fmt::Display for IpcError {
         match self {
             Self::NotRunning => f.write_str("The Orchard service isn't running."),
             Self::Protocol(m) | Self::Service(m) => f.write_str(m),
+            Self::Untrusted(m) => write!(
+                f,
+                "Orchard did not connect: the program answering on the Orchard service's \
+                 channel is not the Orchard service ({m}). Nothing was sent to it. Restart \
+                 the Orchard Service or reinstall Orchard."
+            ),
             Self::Io(e) => write!(f, "Lost contact with the Orchard service ({e})."),
         }
     }
@@ -112,8 +134,16 @@ impl Connection {
 fn open_pipe() -> Result<File, IpcError> {
     // All pipe instances busy: the service is creating the next one. Retry briefly.
     for _ in 0..40 {
-        match OpenOptions::new().read(true).write(true).open(PIPE_NAME) {
-            Ok(f) => return Ok(f),
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(PIPE_NAME)
+        {
+            Ok(f) => {
+                verify_server(&f)?;
+                return Ok(f);
+            }
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
                 thread::sleep(Duration::from_millis(50))
             }
@@ -121,6 +151,199 @@ fn open_pipe() -> Result<File, IpcError> {
         }
     }
     Err(io::Error::new(io::ErrorKind::TimedOut, "the pipe stayed busy").into())
+}
+
+// ---------------------------------------------------------- server check
+
+mod win {
+    pub use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    pub use windows_sys::Win32::Security::{
+        EqualSid, GetTokenInformation, IsWellKnownSid, TokenUser, WinLocalSystemSid, PSID,
+        TOKEN_QUERY, TOKEN_USER,
+    };
+    pub use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    pub use windows_sys::Win32::System::Services::{
+        CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceConfigW,
+        QueryServiceStatusEx, QUERY_SERVICE_CONFIGW, SC_HANDLE, SC_MANAGER_CONNECT,
+        SC_STATUS_PROCESS_INFO, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_STATUS_PROCESS,
+    };
+    pub use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+}
+
+/// Closes a kernel handle.
+struct Handle(win::HANDLE);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: an open handle owned by this value, closed once.
+        unsafe { win::CloseHandle(self.0) };
+    }
+}
+
+/// Closes a service manager handle.
+struct ScHandle(win::SC_HANDLE);
+impl Drop for ScHandle {
+    fn drop(&mut self) {
+        // SAFETY: an open handle owned by this value, closed once.
+        unsafe { win::CloseServiceHandle(self.0) };
+    }
+}
+
+/// The TOKEN_USER of a token, in an aligned buffer.
+fn token_user(token: &Handle) -> Option<Vec<u64>> {
+    let mut len = 0u32;
+    // SAFETY: size query; nothing is written.
+    unsafe { win::GetTokenInformation(token.0, win::TokenUser, std::ptr::null_mut(), 0, &mut len) };
+    if len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    // SAFETY: `buf` holds at least `len` bytes.
+    let ok = unsafe {
+        win::GetTokenInformation(
+            token.0,
+            win::TokenUser,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * 8) as u32,
+            &mut len,
+        )
+    };
+    (ok != 0).then_some(buf)
+}
+
+/// The SID in a buffer filled by [`token_user`].
+fn user_sid(buf: &[u64]) -> win::PSID {
+    // SAFETY: the buffer holds a TOKEN_USER (see `token_user`).
+    unsafe { (*buf.as_ptr().cast::<win::TOKEN_USER>()).User.Sid }
+}
+
+/// The process token of `process` (query access).
+fn process_token(process: win::HANDLE) -> Option<Handle> {
+    let mut token = std::ptr::null_mut();
+    // SAFETY: `process` is a valid process handle; `token` is a live out-parameter.
+    let ok = unsafe { win::OpenProcessToken(process, win::TOKEN_QUERY, &mut token) };
+    (ok != 0).then_some(Handle(token))
+}
+
+/// What the token of process `pid` says about its user: `Some(true)` for
+/// LocalSystem, `Some(false)` for anyone else, `None` when the token
+/// cannot be read (a standard user may not open a SYSTEM process).
+fn process_is_local_system(pid: u32) -> Option<bool> {
+    // SAFETY: plain call; the handle is checked and owned below.
+    let process = unsafe { win::OpenProcess(win::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+    let process = Handle(process);
+    let user = token_user(&process_token(process.0)?)?;
+    let sid = user_sid(&user);
+    // SAFETY: `sid` is valid while `user` lives.
+    let system = unsafe { win::IsWellKnownSid(sid, win::WinLocalSystemSid) } != 0;
+    if !system && cfg!(debug_assertions) && same_user_as_us(sid) {
+        // Debug builds only: the developer's mock service
+        // (examples/mock_service.rs) runs as the developer.
+        return Some(true);
+    }
+    Some(system)
+}
+
+/// `sid` is the user running this app.
+fn same_user_as_us(sid: win::PSID) -> bool {
+    // SAFETY: the pseudo handle needs no closing.
+    let me = process_token(unsafe { win::GetCurrentProcess() }).and_then(|t| token_user(&t));
+    // SAFETY: both SIDs are valid while their buffers live.
+    me.is_some_and(|me| unsafe { win::EqualSid(sid, user_sid(&me)) } != 0)
+}
+
+/// The running `OrchardService` has process id `pid` and is configured to
+/// run as LocalSystem (only administrators can change that).
+fn is_orchard_service_process(pid: u32) -> bool {
+    let name: Vec<u16> = SERVICE_NAME.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: null machine and database names mean the local defaults.
+    let scm =
+        unsafe { win::OpenSCManagerW(std::ptr::null(), std::ptr::null(), win::SC_MANAGER_CONNECT) };
+    if scm.is_null() {
+        return false;
+    }
+    let scm = ScHandle(scm);
+    // SAFETY: `name` is NUL-terminated.
+    let service = unsafe {
+        win::OpenServiceW(
+            scm.0,
+            name.as_ptr(),
+            win::SERVICE_QUERY_STATUS | win::SERVICE_QUERY_CONFIG,
+        )
+    };
+    if service.is_null() {
+        return false;
+    }
+    let service = ScHandle(service);
+    let mut status = win::SERVICE_STATUS_PROCESS::default();
+    let mut needed = 0u32;
+    // SAFETY: `status` is a correctly sized out-buffer.
+    let ok = unsafe {
+        win::QueryServiceStatusEx(
+            service.0,
+            win::SC_STATUS_PROCESS_INFO,
+            (&raw mut status).cast(),
+            std::mem::size_of::<win::SERVICE_STATUS_PROCESS>() as u32,
+            &mut needed,
+        )
+    };
+    if ok == 0 || status.dwProcessId == 0 || status.dwProcessId != pid {
+        return false;
+    }
+    let mut buf = vec![0u64; 1024];
+    // SAFETY: `buf` (8 KiB, aligned) receives the config and its strings.
+    let ok = unsafe {
+        win::QueryServiceConfigW(
+            service.0,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * 8) as u32,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    // SAFETY: on success the buffer holds a QUERY_SERVICE_CONFIGW whose
+    // strings are NUL-terminated and point into it.
+    let account = unsafe {
+        let p = (*buf.as_ptr().cast::<win::QUERY_SERVICE_CONFIGW>()).lpServiceStartName;
+        if p.is_null() {
+            return false;
+        }
+        let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+    };
+    account.eq_ignore_ascii_case("LocalSystem")
+        || account.eq_ignore_ascii_case(r"NT AUTHORITY\SYSTEM")
+}
+
+/// Refuse a pipe server that is not the Orchard service: its process must
+/// run as LocalSystem. When the app may not read that process's token (a
+/// standard user and a SYSTEM process), the server must be the process of
+/// the running `OrchardService`, which is configured as LocalSystem.
+fn verify_server(pipe: &File) -> Result<(), IpcError> {
+    let mut pid = 0u32;
+    // SAFETY: the pipe handle is valid while `pipe` is borrowed.
+    let ok = unsafe { win::GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) };
+    if ok == 0 {
+        return Err(IpcError::Untrusted(
+            "its process cannot be identified".into(),
+        ));
+    }
+    match process_is_local_system(pid) {
+        Some(true) => Ok(()),
+        Some(false) => Err(IpcError::Untrusted(format!(
+            "process {pid} does not run as LocalSystem"
+        ))),
+        None if is_orchard_service_process(pid) => Ok(()),
+        None => Err(IpcError::Untrusted(format!(
+            "process {pid} is not the running Orchard Service"
+        ))),
+    }
 }
 
 /// One request on a fresh connection (blocking).
@@ -322,5 +545,32 @@ fn handle_event(app: &AppHandle, event: Event) {
 pub async fn refresh_disks(app: &AppHandle) {
     if let Ok(Response::Disks { disks }) = request_async(Request::ListDisks).await {
         update(app, |s| s.disks = disks);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_checks() {
+        // This test process is not LocalSystem; debug builds accept the
+        // developer's own processes (mock service), release builds do not.
+        assert_eq!(
+            process_is_local_system(std::process::id()),
+            Some(cfg!(debug_assertions))
+        );
+        // It is not the Orchard service either.
+        assert!(!is_orchard_service_process(std::process::id()));
+        // PID 4 (the System process) cannot be opened by a test user, or
+        // runs as SYSTEM: never "some other user".
+        assert_ne!(process_is_local_system(4), Some(false));
+    }
+
+    #[test]
+    fn untrusted_server_message_is_clear() {
+        let msg = IpcError::Untrusted("process 42 does not run as LocalSystem".into()).to_string();
+        assert!(msg.contains("not the Orchard service"), "{msg}");
+        assert!(msg.contains("Nothing was sent"), "{msg}");
     }
 }

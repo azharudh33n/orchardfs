@@ -24,10 +24,21 @@
 //!   POSIX paths, often absolute (`/Users/...`), which have no meaning on
 //!   Windows, so they are not turned into reparse points.
 //! * Lookups are case-insensitive when the volume is.
-//! * The file system name reported to Windows is `NTFS`. The WinFsp FAQ
+//! * The file system name reported to Windows is the real one: `APFS` or
+//!   `HFS+` (`GetVolumeInformation`, the drive's Properties). The WinFsp FAQ
 //!   notes that some programs, notably elevated ones, refuse to run from or
-//!   open files on a volume whose file system name is not `NTFS`. The real
-//!   type (HFS+/APFS) is shown by the Orchard CLI and app instead.
+//!   open files on a volume whose file system name is not `NTFS`. That
+//!   trade-off is accepted: claiming `NTFS` hid the drive's real nature
+//!   from people and from security tools that key off the file system or
+//!   removable media. WinFsp has no volume parameter to mark the volume as
+//!   removable media, so the drive shows as a local disk.
+//! * Access: by default every local user can read the volume, like a USB
+//!   stick ([`mount`]). [`mount_with_owner`] limits it to one user plus
+//!   SYSTEM and Administrators (the service uses it for unlocked encrypted
+//!   volumes). The descriptor is the same for every file; WinFsp checks it
+//!   on every open.
+//! * Drive letters: lowest free letter from `D:`, skipping letters that any
+//!   logon session uses (see [`free_drive_letters`]).
 
 pub mod names;
 
@@ -37,4 +48,6 @@ mod fs;
 mod mount;
 
 #[cfg(windows)]
-pub use mount::{free_drive_letters, mount, MountError, MountHandle, MountOptions};
+pub use mount::{
+    free_drive_letters, mount, mount_with_owner, MountError, MountHandle, MountOptions,
+};

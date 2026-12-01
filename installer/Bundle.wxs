@@ -22,6 +22,8 @@
           UpdateUrl="https://github.com/azharudh33n/orchardfs/releases"
           Copyright="Copyright (C) Orchard contributors">
 
+    <!-- LaunchTarget: Orchard.msi always installs to [ProgramFiles64Folder]Orchard (the folder
+         cannot be changed; see Orchard.wxs), so this path is the installed app. -->
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication Theme="rtfLicense"
                                               LicenseFile="$(var.InstallerDir)\License.rtf"

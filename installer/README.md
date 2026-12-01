@@ -120,10 +120,9 @@ OrchardSetup-0.1.0-x64.exe /quiet /norestart AddToPath=0
 
 # MSI only (WinFsp must be installed first)
 msiexec /i Orchard-0.1.0-x64.msi /qn ADD_TO_PATH=0
-msiexec /i Orchard-0.1.0-x64.msi /qn INSTALLFOLDER="D:\Apps\Orchard"
 ```
 
-The interactive MSI shows a feature tree with the "Add to PATH" feature and the install folder.
+The interactive MSI shows a feature tree with the "Add to PATH" feature. Orchard always installs to `%ProgramFiles%\Orchard`: a custom folder could let standard users replace the LocalSystem service binary.
 
 ### Autostart of the app
 
@@ -133,7 +132,7 @@ Consequence: after an uninstall, the `Run` value of a user who turned autostart 
 
 ## Upgrade
 
-A newer MSI or bundle replaces the old version (MajorUpgrade). The old version is removed first. The service is stopped before files are replaced. A custom install folder is kept (read from `HKLM\SOFTWARE\Orchard\InstallDir`). Installing an older version over a newer version is blocked.
+A newer MSI or bundle replaces the old version (MajorUpgrade). The old version is removed first. The service is stopped before files are replaced. Installing an older version over a newer version is blocked.
 
 ## Uninstall
 

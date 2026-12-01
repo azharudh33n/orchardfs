@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use orchardfs_ipc::{
     read_message, write_message, Disk, Event, Request, Response, Settings, VolumeState, MAX_LINE,
     PROTOCOL_VERSION,
 };
-use orchardfs_service::core::{Core, Platform, UnlockError};
+use orchardfs_service::core::{Core, Platform, UnlockError, Unlocker};
 use orchardfs_service::store::Store;
 use orchardfs_service::worker::{self, Command, WorkerConfig};
 use orchardfs_service::{ipc_server, unlock};
@@ -24,10 +24,12 @@ use orchardfs_vfs::{BlockDevice, Filesystem};
 
 const PASSWORD: &str = "orchard-test-password";
 
-/// Mounts nothing; hands out letters from Z down. Unlock is the real one.
+/// Mounts nothing; hands out letters from D up. Unlock is the real one,
+/// after `unlock_delay`.
 #[derive(Default)]
 struct FakePlatform {
     used: Vec<char>,
+    unlock_delay: Duration,
 }
 
 struct FakeMount;
@@ -35,10 +37,7 @@ struct FakeMount;
 impl Platform for FakePlatform {
     type Mount = FakeMount;
     fn free_letters(&self) -> Vec<char> {
-        ('D'..='Z')
-            .rev()
-            .filter(|c| !self.used.contains(c))
-            .collect()
+        ('D'..='Z').filter(|c| !self.used.contains(c)).collect()
     }
     fn mount(
         &mut self,
@@ -46,11 +45,18 @@ impl Platform for FakePlatform {
         letter: char,
         _label: &str,
         _show_hidden: bool,
+        _owner: Option<&str>,
     ) -> Result<FakeMount, String> {
         self.used.push(letter);
         Ok(FakeMount)
     }
     fn drive_icon_exists(&self, _: char) -> bool {
+        false
+    }
+    fn drive_icon_is_ours(&self, _: char) -> bool {
+        false
+    }
+    fn removable_storage_denied(&self) -> bool {
         false
     }
     fn set_drive_icon(&mut self, _: char, _: &str) -> io::Result<()> {
@@ -59,13 +65,17 @@ impl Platform for FakePlatform {
     fn clear_drive_icon(&mut self, _: char) -> io::Result<()> {
         Ok(())
     }
-    fn unlock(
-        &self,
-        device: &Arc<dyn BlockDevice>,
-        id_suffix: &str,
-        password: &str,
-    ) -> Result<Arc<dyn Filesystem>, UnlockError> {
-        unlock::open_encrypted(device, id_suffix, password)
+    fn unlocker(&self) -> Unlocker {
+        let delay = self.unlock_delay;
+        Arc::new(
+            move |device: &Arc<dyn BlockDevice>,
+                  id_suffix: &str,
+                  password: &str|
+                  -> Result<Arc<dyn Filesystem>, UnlockError> {
+                thread::sleep(delay);
+                unlock::open_encrypted(device, id_suffix, password)
+            },
+        )
     }
 }
 
@@ -192,7 +202,7 @@ fn ipc_round_trips() {
     let vols = volumes(&disks);
     assert_eq!(
         vols[0],
-        ("img0/p1".into(), VolumeState::Mounted { letter: 'Z' })
+        ("img0/p1".into(), VolumeState::Mounted { letter: 'D' })
     );
     let locked = vols
         .iter()
@@ -366,5 +376,151 @@ fn ipc_round_trips() {
             Some(other) => panic!("{other:?}"),
         }
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A slow unlock (PBKDF2 with a hostile iteration count) runs off the
+/// worker thread: other requests are answered meanwhile.
+#[test]
+fn slow_unlock_does_not_block_other_requests() {
+    let dir = std::env::temp_dir().join(format!("orchard-service-ipc-slow-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let images = vec![fixture(&dir, "apfs-encrypted")];
+    let pipe = format!(r"\\.\pipe\orchard-service-test-slow-{}", std::process::id());
+    let store = Store::new(dir.join("data"));
+
+    let (tx, rx) = mpsc::channel();
+    let server = ipc_server::start(&pipe, tx.clone()).unwrap();
+    let worker = worker::spawn(
+        move || {
+            Core::new(
+                FakePlatform {
+                    unlock_delay: Duration::from_secs(3),
+                    ..Default::default()
+                },
+                store,
+            )
+        },
+        WorkerConfig {
+            physical: false,
+            images,
+        },
+        tx.clone(),
+        rx,
+    );
+
+    let mut c = Client::connect(&pipe);
+    let disks = match c.call(&Request::ListDisks) {
+        Response::Disks { disks } => disks,
+        other => panic!("{other:?}"),
+    };
+    let locked = volumes(&disks)
+        .into_iter()
+        .find(|(_, s)| *s == VolumeState::Locked)
+        .map(|(id, _)| id)
+        .expect("a locked volume");
+
+    let unlock_pipe = pipe.clone();
+    let unlock_id = locked.clone();
+    let started = Instant::now();
+    let unlocking = thread::spawn(move || {
+        Client::connect(&unlock_pipe).call(&Request::Unlock {
+            volume_id: unlock_id,
+            password: PASSWORD.into(),
+            letter: None,
+        })
+    });
+    thread::sleep(Duration::from_millis(300));
+
+    // A second unlock of the same volume is refused at once.
+    let mut c2 = Client::connect(&pipe);
+    assert!(matches!(
+        c2.call(&Request::Unlock {
+            volume_id: locked.clone(),
+            password: PASSWORD.into(),
+            letter: None,
+        }),
+        Response::Error { .. }
+    ));
+    // Other requests are answered while the unlock runs.
+    let t = Instant::now();
+    assert!(matches!(
+        c.call(&Request::ListDisks),
+        Response::Disks { .. }
+    ));
+    assert!(matches!(
+        c.call(&Request::GetSettings),
+        Response::Settings { .. }
+    ));
+    assert!(
+        t.elapsed() < Duration::from_secs(1),
+        "requests waited {:?} for the unlock",
+        t.elapsed()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "unlock finished too early"
+    );
+
+    assert_eq!(unlocking.join().unwrap(), Response::Ok);
+    assert!(started.elapsed() >= Duration::from_secs(3));
+    match c.call(&Request::ListDisks) {
+        Response::Disks { disks } => {
+            let state = volumes(&disks)
+                .into_iter()
+                .find(|(id, _)| *id == locked)
+                .unwrap()
+                .1;
+            assert!(matches!(state, VolumeState::Mounted { .. }), "{state:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    tx.send(Command::Shutdown).unwrap();
+    worker.join().unwrap();
+    server.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A client that connects and sends nothing (or half a line) is
+/// disconnected after the read timeout.
+#[test]
+fn idle_client_is_disconnected() {
+    let pipe = format!(r"\\.\pipe\orchard-service-test-idle-{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("orchard-service-ipc-idle-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let store = Store::new(dir.join("data"));
+    let (tx, rx) = mpsc::channel();
+    let server = ipc_server::start(&pipe, tx.clone()).unwrap();
+    let worker = worker::spawn(
+        move || Core::new(FakePlatform::default(), store),
+        WorkerConfig {
+            physical: false,
+            images: vec![],
+        },
+        tx.clone(),
+        rx,
+    );
+    let mut slow = Client::connect(&pipe);
+    slow.reader.get_mut().write_all(b"{\"type\":").unwrap();
+    let t = Instant::now();
+    assert!(slow.read::<Response>().is_none(), "connection closed");
+    let waited = t.elapsed();
+    assert!(
+        waited >= ipc_server::READ_TIMEOUT - Duration::from_secs(1)
+            && waited < ipc_server::READ_TIMEOUT + Duration::from_secs(3),
+        "{waited:?}"
+    );
+    // The server still serves others.
+    let mut c = Client::connect(&pipe);
+    assert!(matches!(
+        c.call(&Request::ListDisks),
+        Response::Disks { .. }
+    ));
+
+    tx.send(Command::Shutdown).unwrap();
+    worker.join().unwrap();
+    server.stop();
     let _ = fs::remove_dir_all(&dir);
 }

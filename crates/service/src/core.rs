@@ -5,9 +5,29 @@
 //! that touches the OS goes through [`Platform`], so the logic is tested with
 //! fakes. Disk discovery (physical disks, image files) happens outside and
 //! hands finished [`NewDisk`]s to [`Core::add_disk`].
+//!
+//! # Who may do what
+//!
+//! The pipe accepts interactive users (see `ipc_server`). Any signed-in
+//! user can list disks, mount and unmount ordinary volumes, eject a disk
+//! and change the settings, as anyone at the PC can plug in or pull out a
+//! USB stick. Mounted ordinary volumes are readable by every local user,
+//! like a USB stick.
+//!
+//! Encrypted volumes are different. An unlocked volume belongs to the user
+//! who unlocked it ([`Caller`]): it is mounted with a security descriptor
+//! that only that user, SYSTEM and Administrators pass, and only that user
+//! or an administrator may unmount it. Unmounting it (or losing the disk)
+//! locks it again: the decrypted file system is dropped, so the next mount
+//! needs the password again. Eject stays open to every signed-in user, as
+//! pulling the drive out would be; it unmounts (and so locks) every volume
+//! of the disk.
+//!
+//! A physical disk is not mounted while the Windows "Removable Storage
+//! Access" policy denies reading removable disks ([`POLICY_REASON`]).
 
 use std::io;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 
 use orchardfs_engine::OpenedVolume;
@@ -17,6 +37,21 @@ use tracing::{debug, info, warn};
 
 use crate::store::{State, Store};
 
+/// Opens an encrypted volume: `(device, id_suffix, password)`. Runs on its
+/// own thread (PBKDF2 can take seconds), so it must be `Send`.
+pub type Unlocker = Arc<
+    dyn Fn(&Arc<dyn BlockDevice>, &str, &str) -> Result<Arc<dyn Filesystem>, UnlockError>
+        + Send
+        + Sync,
+>;
+
+/// Shown for every volume of a disk that Windows policy blocks.
+pub const POLICY_REASON: &str = "Blocked by your organization's removable storage policy";
+/// At most this many volumes of one disk are mounted automatically.
+pub const MAX_AUTO_MOUNTS_PER_DISK: usize = 8;
+/// Automatic mounting leaves at least this many drive letters free.
+pub const KEEP_FREE_LETTERS: usize = 2;
+
 /// OS services used by [`Core`].
 pub trait Platform {
     /// A mounted volume. Dropping it unmounts the volume.
@@ -25,16 +60,23 @@ pub trait Platform {
     /// Free drive letters, preferred first.
     fn free_letters(&self) -> Vec<char>;
 
+    /// Mount `fs`. With `owner` (a string SID) only that user, SYSTEM and
+    /// Administrators can read the volume; otherwise every local user.
     fn mount(
         &mut self,
         fs: Arc<dyn Filesystem>,
         letter: char,
         label: &str,
         show_hidden: bool,
+        owner: Option<&str>,
     ) -> Result<Self::Mount, String>;
 
     /// `DriveIcons\<letter>` exists in the registry.
     fn drive_icon_exists(&self, letter: char) -> bool;
+
+    /// `DriveIcons\<letter>\DefaultIcon` is this service's own icon, so the
+    /// key is Orchard's to change or delete.
+    fn drive_icon_is_ours(&self, letter: char) -> bool;
 
     /// Write `DriveIcons\<letter>\DefaultIcon` and `DefaultLabel`.
     fn set_drive_icon(&mut self, letter: char, label: &str) -> io::Result<()>;
@@ -42,20 +84,42 @@ pub trait Platform {
     /// Delete `DriveIcons\<letter>`. Succeeds when it does not exist.
     fn clear_drive_icon(&mut self, letter: char) -> io::Result<()>;
 
-    /// Open the encrypted volume `id_suffix` (see
-    /// [`OpenedVolume::id_suffix`]) of `device` with `password`.
-    fn unlock(
-        &self,
-        device: &Arc<dyn BlockDevice>,
-        id_suffix: &str,
-        password: &str,
-    ) -> Result<Arc<dyn Filesystem>, UnlockError>;
+    /// Windows removable storage policy denies reading disks.
+    fn removable_storage_denied(&self) -> bool;
+
+    /// The function that opens encrypted volumes.
+    fn unlocker(&self) -> Unlocker;
 }
 
 #[derive(Debug)]
 pub enum UnlockError {
     WrongPassword,
     Failed(String),
+}
+
+/// Who sent a request: the pipe client's user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    /// String SID (`S-1-5-21-...`).
+    pub sid: String,
+    /// SYSTEM, or an elevated member of Administrators.
+    pub admin: bool,
+}
+
+/// A disk string (name, model) made safe for one log line: control and
+/// bidirectional formatting characters are escaped, so a crafted name
+/// cannot forge log lines or reorder what a reader sees.
+pub fn log_safe(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let bidi = matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if c.is_control() || bidi {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// A disk with at least one Mac volume, ready to be tracked.
@@ -79,6 +143,24 @@ pub struct Removed {
     pub interface: Option<String>,
 }
 
+/// An unlock in progress: started by [`Core::begin_unlock`], run with
+/// [`UnlockJob::run`] (on any thread), finished by [`Core::finish_unlock`].
+pub struct UnlockJob {
+    pub volume_id: String,
+    device: Arc<dyn BlockDevice>,
+    id_suffix: String,
+}
+
+impl UnlockJob {
+    pub fn run(
+        &self,
+        unlocker: &Unlocker,
+        password: &str,
+    ) -> Result<Arc<dyn Filesystem>, UnlockError> {
+        unlocker(&self.device, &self.id_suffix, password)
+    }
+}
+
 struct DiskEntry<M> {
     id: String,
     number: Option<u32>,
@@ -100,6 +182,10 @@ struct VolEntry<M> {
     encrypted: bool,
     /// Encrypted and waiting for a password.
     locked: bool,
+    /// An unlock of this volume is running.
+    unlocking: bool,
+    /// User (SID) who unlocked this volume; `None` for ordinary volumes.
+    owner: Option<String>,
     fs: Option<Arc<dyn Filesystem>>,
     unavailable: Option<String>,
     mount: Option<(char, M)>,
@@ -116,6 +202,8 @@ impl<M> VolEntry<M> {
             size: v.size,
             free: v.free,
             encrypted: v.encrypted,
+            unlocking: false,
+            owner: None,
             fs: v.fs,
             unavailable: v.unavailable_reason,
             mount: None,
@@ -133,6 +221,22 @@ impl<M> VolEntry<M> {
                     .clone()
                     .unwrap_or_else(|| "cannot be read".into()),
             },
+        }
+    }
+
+    /// `caller` may mount or unmount this volume.
+    fn allows(&self, caller: &Caller) -> bool {
+        self.owner
+            .as_deref()
+            .is_none_or(|o| caller.admin || o.eq_ignore_ascii_case(&caller.sid))
+    }
+
+    /// Drop the decrypted file system of an unlocked volume.
+    fn relock(&mut self) {
+        if self.owner.take().is_some() {
+            self.fs = None;
+            self.locked = true;
+            self.unavailable = None;
         }
     }
 
@@ -163,7 +267,8 @@ fn uuid_key(fs: &dyn Filesystem) -> Option<String> {
 }
 
 /// Choose a drive letter. `requested` must be free. Otherwise `preferred`
-/// (the letter this volume had last time) if free, else the first free one.
+/// (the letter this volume had last time) if free, else the first free one
+/// (the platform lists the lowest first).
 pub fn pick_letter(
     requested: Option<char>,
     preferred: Option<char>,
@@ -207,7 +312,7 @@ pub struct Core<P: Platform> {
     settings: Settings,
     state: State,
     disks: Vec<DiskEntry<P::Mount>>,
-    subscribers: Vec<Sender<Event>>,
+    subscribers: Vec<SyncSender<Event>>,
 }
 
 impl<P: Platform> Core<P> {
@@ -232,7 +337,9 @@ impl<P: Platform> Core<P> {
         &self.settings
     }
 
-    pub fn subscribe(&mut self, tx: Sender<Event>) {
+    /// Add an event subscriber. Its queue is bounded: a subscriber that
+    /// falls behind (queue full) is dropped, which closes its connection.
+    pub fn subscribe(&mut self, tx: SyncSender<Event>) {
         self.subscribers.push(tx);
     }
 
@@ -266,24 +373,41 @@ impl<P: Platform> Core<P> {
             .map(|d| d.id.clone())
     }
 
+    /// The disk is a physical disk and Windows policy blocks it.
+    fn blocked(&self, number: Option<u32>) -> bool {
+        number.is_some() && self.platform.removable_storage_denied()
+    }
+
     /// Start tracking a disk. Disks without volumes, or already tracked,
     /// are ignored (returns `false`). With `auto_mount` and the
-    /// `auto_mount` setting, every readable volume is mounted.
+    /// `auto_mount` setting, readable volumes are mounted: at most
+    /// [`MAX_AUTO_MOUNTS_PER_DISK`], and never the last
+    /// [`KEEP_FREE_LETTERS`] free drive letters. A physical disk blocked by
+    /// the removable storage policy is listed with every volume unavailable.
     pub fn add_disk(&mut self, disk: NewDisk, auto_mount: bool) -> bool {
         if disk.volumes.is_empty() || self.has_disk(&disk.id) {
             return false;
         }
-        let volumes: Vec<VolEntry<P::Mount>> = disk
+        let blocked = self.blocked(disk.number);
+        let mut volumes: Vec<VolEntry<P::Mount>> = disk
             .volumes
             .into_iter()
             .map(|v| VolEntry::new(&disk.id, v))
             .collect();
         info!(
             disk = %disk.id,
-            model = %disk.model,
+            model = %log_safe(&disk.model),
             volumes = volumes.len(),
             "Mac disk found"
         );
+        if blocked {
+            warn!(disk = %disk.id, "{POLICY_REASON}: not mounted");
+            for v in &mut volumes {
+                v.fs = None;
+                v.locked = false;
+                v.unavailable = Some(POLICY_REASON.into());
+            }
+        }
         let mountable: Vec<String> = volumes
             .iter()
             .filter(|v| v.fs.is_some())
@@ -301,9 +425,19 @@ impl<P: Platform> Core<P> {
         });
         self.emit_disks();
         if auto_mount && self.settings.auto_mount {
-            for id in mountable {
-                if let Err(message) = self.mount(&id, None) {
-                    warn!(volume = %id, "auto-mount failed: {message}");
+            if mountable.len() > MAX_AUTO_MOUNTS_PER_DISK {
+                warn!(
+                    volumes = mountable.len(),
+                    "only the first {MAX_AUTO_MOUNTS_PER_DISK} volumes are mounted automatically"
+                );
+            }
+            for id in mountable.into_iter().take(MAX_AUTO_MOUNTS_PER_DISK) {
+                if self.platform.free_letters().len() <= KEEP_FREE_LETTERS {
+                    warn!(volume = %id, "not mounted automatically: few drive letters are free");
+                    break;
+                }
+                if let Err(message) = self.mount(&id, None, None) {
+                    warn!(volume = %id, "auto-mount failed: {}", log_safe(&message));
                     self.emit(Event::Error {
                         volume_id: Some(id),
                         message,
@@ -347,27 +481,35 @@ impl<P: Platform> Core<P> {
         }
     }
 
-    /// Answer a request. `Hello`, `Subscribe` and `Eject` are handled by the
-    /// caller (they need the connection or the device layer).
-    pub fn handle(&mut self, req: Request) -> Response {
+    /// Answer a request from `caller`. `Hello`, `Subscribe` and `Eject` are
+    /// handled by the caller of this function (they need the connection or
+    /// the device layer). `Unlock` runs here synchronously; the worker
+    /// runs it on its own thread instead ([`Core::begin_unlock`]).
+    pub fn handle(&mut self, req: Request, caller: &Caller) -> Response {
         match req {
             Request::ListDisks => Response::Disks {
                 disks: self.disks(),
             },
             Request::Mount { volume_id, letter } => {
-                result_response(self.mount(&volume_id, letter).map(|_| ()))
+                result_response(self.mount(&volume_id, letter, Some(caller)).map(|_| ()))
             }
-            Request::Unmount { volume_id } => result_response(self.unmount(&volume_id)),
+            Request::Unmount { volume_id } => result_response(self.unmount(&volume_id, caller)),
             Request::Unlock {
                 volume_id,
                 password,
                 letter,
-            } => self.unlock(&volume_id, &password, letter),
+            } => match self.begin_unlock(&volume_id) {
+                Ok(job) => {
+                    let result = job.run(&self.platform.unlocker(), &password);
+                    self.finish_unlock(job, result, letter, caller)
+                }
+                Err(resp) => resp,
+            },
             Request::GetSettings => Response::Settings {
                 settings: self.settings.clone(),
             },
             Request::SetSettings { settings } => {
-                info!(?settings, "settings changed");
+                info!(?settings, user = %caller.sid, "settings changed");
                 self.settings = settings;
                 match self.store.save_settings(&self.settings) {
                     Ok(()) => Response::Ok,
@@ -391,14 +533,26 @@ impl<P: Platform> Core<P> {
         })
     }
 
-    /// Mount a volume; returns its drive letter.
-    pub fn mount(&mut self, volume_id: &str, letter: Option<char>) -> Result<char, String> {
+    /// Mount a volume; returns its drive letter. `caller` `None`: the
+    /// service itself (auto-mount).
+    pub fn mount(
+        &mut self,
+        volume_id: &str,
+        letter: Option<char>,
+        caller: Option<&Caller>,
+    ) -> Result<char, String> {
         let (d, v) = self
             .find(volume_id)
             .ok_or_else(|| format!("no volume {volume_id}"))?;
+        if self.blocked(self.disks[d].number) {
+            return Err(POLICY_REASON.into());
+        }
         let vol = &self.disks[d].volumes[v];
         if let Some((l, _)) = &vol.mount {
             return Err(format!("{} is already mounted at {l}:", vol.name));
+        }
+        if caller.is_some_and(|c| !vol.allows(c)) {
+            return Err(format!("{} was unlocked by another user", vol.name));
         }
         let fs = match (&vol.fs, vol.state()) {
             (Some(fs), _) => fs.clone(),
@@ -412,19 +566,28 @@ impl<P: Platform> Core<P> {
             (None, _) => return Err(format!("{} cannot be read", vol.name)),
         };
         let name = vol.name.clone();
+        let owner = vol.owner.clone();
         let uuid = uuid_key(&*fs);
         let preferred = uuid
             .as_ref()
             .and_then(|u| self.state.letters.get(u).copied());
         let letter = pick_letter(letter, preferred, &self.platform.free_letters())?;
         let show_hidden = self.settings.show_hidden_files;
-        let mount = self.platform.mount(fs, letter, &name, show_hidden)?;
+        let mount = self
+            .platform
+            .mount(fs, letter, &name, show_hidden, owner.as_deref())?;
         self.disks[d].volumes[v].mount = Some((letter, mount));
         if let Some(u) = uuid {
             self.state.letters.insert(u, letter);
         }
         self.apply_drive_icon(letter, &name);
-        info!(volume = %volume_id, %letter, name = %name, "mounted");
+        info!(
+            volume = %volume_id,
+            %letter,
+            name = %log_safe(&name),
+            owner = owner.as_deref().unwrap_or("all users"),
+            "mounted"
+        );
         self.emit(Event::Mounted {
             volume_id: volume_id.to_string(),
             letter,
@@ -433,15 +596,25 @@ impl<P: Platform> Core<P> {
         Ok(letter)
     }
 
-    pub fn unmount(&mut self, volume_id: &str) -> Result<(), String> {
+    /// Unmount a volume. An unlocked encrypted volume may be unmounted only
+    /// by the user who unlocked it or an administrator, and is locked again.
+    pub fn unmount(&mut self, volume_id: &str, caller: &Caller) -> Result<(), String> {
         let (d, v) = self
             .find(volume_id)
             .ok_or_else(|| format!("no volume {volume_id}"))?;
-        let (letter, mount) = self.disks[d].volumes[v]
-            .mount
-            .take()
-            .ok_or_else(|| "the volume is not mounted".to_string())?;
+        let vol = &mut self.disks[d].volumes[v];
+        if vol.mount.is_none() {
+            return Err("the volume is not mounted".to_string());
+        }
+        if !vol.allows(caller) {
+            return Err(format!(
+                "{} was unlocked by another user; only that user or an administrator can unmount it",
+                vol.name
+            ));
+        }
+        let (letter, mount) = vol.mount.take().expect("checked above");
         drop(mount);
+        vol.relock();
         self.release_drive_icon(letter);
         info!(volume = %volume_id, %letter, "unmounted");
         self.emit(Event::Unmounted {
@@ -451,47 +624,96 @@ impl<P: Platform> Core<P> {
         Ok(())
     }
 
-    fn unlock(&mut self, volume_id: &str, password: &str, letter: Option<char>) -> Response {
-        let Some((d, v)) = self.find(volume_id) else {
-            return Response::Error {
-                message: format!("no volume {volume_id}"),
-            };
-        };
-        if self.disks[d].volumes[v].state() != VolumeState::Locked {
-            return Response::Error {
-                message: "the volume is not locked".into(),
-            };
+    /// Check that `volume_id` can be unlocked now and mark it as unlocking
+    /// (one unlock per volume at a time).
+    pub fn begin_unlock(&mut self, volume_id: &str) -> Result<UnlockJob, Response> {
+        let error = |message: String| Response::Error { message };
+        let (d, v) = self
+            .find(volume_id)
+            .ok_or_else(|| error(format!("no volume {volume_id}")))?;
+        if self.blocked(self.disks[d].number) {
+            return Err(error(POLICY_REASON.into()));
         }
         let device = self.disks[d].device.clone();
-        let suffix = self.disks[d].volumes[v].id_suffix.clone();
-        match self.platform.unlock(&device, &suffix, password) {
-            Ok(fs) => {
-                info!(volume = %volume_id, "unlocked");
-                let vol = &mut self.disks[d].volumes[v];
+        let vol = &mut self.disks[d].volumes[v];
+        if vol.state() != VolumeState::Locked {
+            return Err(error("the volume is not locked".into()));
+        }
+        if vol.unlocking {
+            return Err(error("this volume is already being unlocked".into()));
+        }
+        vol.unlocking = true;
+        Ok(UnlockJob {
+            volume_id: volume_id.to_string(),
+            device,
+            id_suffix: vol.id_suffix.clone(),
+        })
+    }
+
+    /// Apply the result of an unlock: on success the volume belongs to
+    /// `caller` and is mounted for that user only. If the disk went away or
+    /// was replaced meanwhile, the result is dropped.
+    pub fn finish_unlock(
+        &mut self,
+        job: UnlockJob,
+        result: Result<Arc<dyn Filesystem>, UnlockError>,
+        letter: Option<char>,
+        caller: &Caller,
+    ) -> Response {
+        let volume_id = job.volume_id.as_str();
+        let found = self
+            .find(volume_id)
+            .filter(|&(d, _)| Arc::ptr_eq(&self.disks[d].device, &job.device));
+        let Some((d, v)) = found else {
+            return Response::Error {
+                message: "the disk was removed during the unlock".into(),
+            };
+        };
+        let vol = &mut self.disks[d].volumes[v];
+        vol.unlocking = false;
+        match result {
+            Ok(fs) if vol.state() == VolumeState::Locked => {
+                info!(volume = %volume_id, user = %caller.sid, "unlocked");
                 vol.fs = Some(fs);
                 vol.locked = false;
                 vol.unavailable = None;
-                self.emit_disks();
-                result_response(self.mount(volume_id, letter).map(|_| ()))
+                vol.owner = Some(caller.sid.clone());
+                match self.mount(volume_id, letter, Some(caller)) {
+                    Ok(_) => Response::Ok,
+                    Err(message) => {
+                        // Not mounted: do not keep the decrypted volume.
+                        self.disks[d].volumes[v].relock();
+                        self.emit_disks();
+                        Response::Error { message }
+                    }
+                }
             }
+            Ok(_) => Response::Error {
+                message: "the volume is not locked".into(),
+            },
             Err(UnlockError::WrongPassword) => {
                 info!(volume = %volume_id, "unlock failed: wrong password");
                 Response::WrongPassword
             }
             Err(UnlockError::Failed(message)) => {
-                warn!(volume = %volume_id, "unlock failed: {message}");
+                warn!(volume = %volume_id, "unlock failed: {}", log_safe(&message));
                 Response::Error { message }
             }
         }
+    }
+
+    /// The platform's unlock function (for the worker's unlock thread).
+    pub fn unlocker(&self) -> Unlocker {
+        self.platform.unlocker()
     }
 
     /// Set the Explorer icon and label for `letter`, unless another program
     /// owns `DriveIcons\<letter>`. The letter is recorded before the key is
     /// written, so a crash in between still gets cleaned up at next start.
     fn apply_drive_icon(&mut self, letter: char, label: &str) {
-        let ours = self.state.drive_icons.contains(&letter);
-        if !ours && self.platform.drive_icon_exists(letter) {
+        if self.platform.drive_icon_exists(letter) && !self.platform.drive_icon_is_ours(letter) {
             debug!(%letter, "DriveIcons key exists and was not created by Orchard; left alone");
+            self.state.drive_icons.remove(&letter);
             self.save_state();
             return;
         }
@@ -506,11 +728,22 @@ impl<P: Platform> Core<P> {
         }
     }
 
+    /// Delete `DriveIcons\<letter>` if state.json says Orchard created it
+    /// and its `DefaultIcon` still is Orchard's icon. `state.json` alone is
+    /// not trusted: a key with another icon is never deleted.
+    fn clear_own_drive_icon(&mut self, letter: char) -> io::Result<()> {
+        if self.platform.drive_icon_exists(letter) && !self.platform.drive_icon_is_ours(letter) {
+            warn!(%letter, "DriveIcons key is not Orchard's any more; left alone");
+            return Ok(());
+        }
+        self.platform.clear_drive_icon(letter)
+    }
+
     fn release_drive_icon(&mut self, letter: char) {
         if !self.state.drive_icons.contains(&letter) {
             return;
         }
-        match self.platform.clear_drive_icon(letter) {
+        match self.clear_own_drive_icon(letter) {
             Ok(()) => {
                 self.state.drive_icons.remove(&letter);
                 self.save_state();
@@ -525,7 +758,11 @@ impl<P: Platform> Core<P> {
             return;
         }
         for letter in letters {
-            match self.platform.clear_drive_icon(letter) {
+            if !letter.is_ascii_uppercase() {
+                self.state.drive_icons.remove(&letter);
+                continue;
+            }
+            match self.clear_own_drive_icon(letter) {
                 Ok(()) => {
                     debug!(%letter, "removed leftover drive icon");
                     self.state.drive_icons.remove(&letter);
@@ -537,6 +774,9 @@ impl<P: Platform> Core<P> {
     }
 
     fn save_state(&self) {
+        if !self.store.persistent() {
+            return;
+        }
         if let Err(e) = self.store.save_state(&self.state) {
             warn!(
                 "cannot save {}: {e}",
@@ -546,7 +786,15 @@ impl<P: Platform> Core<P> {
     }
 
     fn emit(&mut self, event: Event) {
-        self.subscribers.retain(|s| s.send(event.clone()).is_ok());
+        self.subscribers
+            .retain(|s| match s.try_send(event.clone()) {
+                Ok(()) => true,
+                Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                    warn!("an event subscriber fell behind; disconnecting it");
+                    false
+                }
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => false,
+            });
     }
 
     fn emit_disks(&mut self) {

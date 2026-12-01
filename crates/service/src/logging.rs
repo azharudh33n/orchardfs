@@ -1,8 +1,13 @@
 //! `tracing` setup: a small rolling log file, plus stdout in console mode.
+//!
+//! On Windows the log folder and file are opened through
+//! `crate::securedir` (no junctions or links followed, trusted owner,
+//! appends only to a regular single-link file, rotation by handle rename).
+//! Strings that come from a disk (names, models) are passed through
+//! [`crate::core::log_safe`] before they are logged.
 
-use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use tracing::level_filters::LevelFilter;
@@ -11,24 +16,51 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 /// Size at which `service.log` is renamed to `service.log.1`.
 const MAX_LOG_BYTES: u64 = 1 << 20;
+const LOG_NAME: &str = "service.log";
+const OLD_LOG_NAME: &str = "service.log.1";
 
-/// Append-only log file that keeps at most two files of [`MAX_LOG_BYTES`].
+#[cfg(windows)]
+type LogDir = crate::securedir::Dir;
+
+/// Other systems: a plain folder (the service runs on Windows only).
+#[cfg(not(windows))]
+struct LogDir(std::path::PathBuf);
+
+#[cfg(not(windows))]
+impl LogDir {
+    fn open(path: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(path)?;
+        Ok(Self(path.to_path_buf()))
+    }
+
+    fn open_append(&self, name: &str) -> io::Result<std::fs::File> {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.0.join(name))
+    }
+
+    fn rename_file(&self, _file: &std::fs::File, name: &str) -> io::Result<()> {
+        std::fs::rename(self.0.join(LOG_NAME), self.0.join(name))
+    }
+}
+
+/// Append-only log file that keeps at most two files of `max` bytes.
 pub struct RollingFile {
-    path: PathBuf,
-    file: Option<File>,
+    dir: LogDir,
+    file: Option<std::fs::File>,
     len: u64,
     max: u64,
 }
 
 impl RollingFile {
-    pub fn open(path: &Path, max: u64) -> io::Result<Self> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
+    /// Open `<dir>\service.log`, creating the folder if needed.
+    pub fn open(dir: &Path, max: u64) -> io::Result<Self> {
+        let dir = LogDir::open(dir)?;
+        let file = dir.open_append(LOG_NAME)?;
         let len = file.metadata()?.len();
         Ok(Self {
-            path: path.to_path_buf(),
+            dir,
             file: Some(file),
             len,
             max,
@@ -36,15 +68,10 @@ impl RollingFile {
     }
 
     fn rotate(&mut self) {
-        self.file = None;
-        let mut old = self.path.clone().into_os_string();
-        old.push(".1");
-        let _ = fs::rename(&self.path, old);
-        self.file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .ok();
+        if let Some(file) = self.file.take() {
+            let _ = self.dir.rename_file(&file, OLD_LOG_NAME);
+        }
+        self.file = self.dir.open_append(LOG_NAME).ok();
         self.len = 0;
     }
 }
@@ -68,17 +95,19 @@ impl Write for RollingFile {
     }
 }
 
-/// Log to `<log_dir>\service.log`, and to stdout when `console`.
-/// A log file that cannot be opened is reported on stderr and skipped.
-pub fn init(log_dir: &Path, console: bool, verbose: bool) {
-    let path = log_dir.join("service.log");
-    let file = match RollingFile::open(&path, MAX_LOG_BYTES) {
+/// Log to `<log_dir>\service.log` (when given), and to stdout when
+/// `console`. Returns why the log file could not be opened, if it could not.
+pub fn init(log_dir: Option<&Path>, console: bool, verbose: bool) -> Option<String> {
+    let mut problem = None;
+    let file = log_dir.and_then(|dir| match RollingFile::open(dir, MAX_LOG_BYTES) {
         Ok(f) => Some(f),
         Err(e) => {
-            eprintln!("cannot open {}: {e}", path.display());
+            let msg = format!("cannot open the log in {}: {e}", dir.display());
+            eprintln!("{msg}");
+            problem = Some(msg);
             None
         }
-    };
+    });
     let file_layer = file.map(|f| {
         tracing_subscriber::fmt::layer()
             .with_ansi(false)
@@ -105,24 +134,32 @@ pub fn init(log_dir: &Path, console: bool, verbose: bool) {
         tracing::error!("panic: {info}");
         default_hook(info);
     }));
+    problem
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
     fn log_file_rolls_over() {
         let dir = std::env::temp_dir().join(format!("orchard-service-log-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let path = dir.join("service.log");
-        let mut f = RollingFile::open(&path, 100).unwrap();
+        let path = dir.join(LOG_NAME);
+        let mut f = RollingFile::open(&dir, 100).unwrap();
         f.write_all(&[b'a'; 80]).unwrap();
         f.write_all(&[b'b'; 80]).unwrap();
         f.flush().unwrap();
         drop(f);
         assert_eq!(fs::read(&path).unwrap(), [b'b'; 80]);
-        assert_eq!(fs::read(dir.join("service.log.1")).unwrap(), [b'a'; 80]);
+        assert_eq!(fs::read(dir.join(OLD_LOG_NAME)).unwrap(), [b'a'; 80]);
+        // Reopening appends.
+        let mut f = RollingFile::open(&dir, 100).unwrap();
+        f.write_all(b"c").unwrap();
+        drop(f);
+        assert_eq!(fs::read(&path).unwrap().len(), 81);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

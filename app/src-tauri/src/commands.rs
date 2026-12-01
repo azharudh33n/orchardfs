@@ -24,6 +24,7 @@ impl From<IpcError> for CmdError {
             IpcError::NotRunning => "not_running",
             IpcError::Service(_) => "service",
             IpcError::Protocol(_) => "protocol",
+            IpcError::Untrusted(_) => "untrusted",
             IpcError::Io(_) => "io",
         };
         Self {

@@ -66,6 +66,9 @@ orchard mount backup.img --letter M   # mount an image until Ctrl+C
 - Fusion drives, Apple RAID and SoftRAID sets are not supported.
 - Symbolic links appear as small text files that contain the link target.
 - Resource forks and extended attributes are not shown in Explorer or by the command line.
+- An unlocked encrypted volume is visible only to the Windows user who unlocked it (and administrators). Unmounting it locks it again. Other Mac volumes are visible to every user signed in to the PC, like a USB stick.
+- Explorer shows the file system as `APFS` or `HFS+`. Some programs that expect NTFS may refuse to run files from the drive when elevated.
+- Orchard honors your organization's removable storage policy (`Deny_All`, removable disk `Deny_Read`).
 
 ## How it works
 
