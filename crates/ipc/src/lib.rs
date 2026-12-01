@@ -21,6 +21,9 @@ pub enum Request {
     ListDisks,
     Mount { volume_id: String, letter: Option<char> },
     Unmount { volume_id: String },
+    /// Unlock an encrypted APFS volume with its password, then mount it.
+    /// The service never stores the password.
+    Unlock { volume_id: String, password: String, letter: Option<char> },
     /// Unmount every volume of the disk and release it for safe removal.
     Eject { disk_id: String },
     GetSettings,
@@ -36,6 +39,8 @@ pub enum Response {
     Ok,
     Settings { settings: Settings },
     Subscribed,
+    /// Answer to [`Request::Unlock`] when the password is wrong.
+    WrongPassword,
     Error { message: String },
 }
 
@@ -87,6 +92,8 @@ pub enum FsKind {
 pub enum VolumeState {
     Unmounted,
     Mounted { letter: char },
+    /// Encrypted volume waiting for a password ([`Request::Unlock`]).
+    Locked,
     /// Cannot be mounted (encrypted, unsupported feature, corrupt).
     Unavailable { reason: String },
 }
