@@ -4,7 +4,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use macmount_vfs::{BlockDevice, Filesystem};
+use orchardfs_vfs::{BlockDevice, Filesystem};
 use orchardfs_winmount::{MountHandle, MountOptions};
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};

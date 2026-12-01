@@ -36,7 +36,7 @@
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use macmount_vfs::{Error, Result};
+use orchardfs_vfs::{Error, Result};
 
 /// `fpmc` read as a little-endian u32.
 pub const MAGIC: u32 = 0x636D_7066;

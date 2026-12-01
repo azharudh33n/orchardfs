@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use macmount_vfs::{BlockDevice, Filesystem};
 use orchardfs_ipc::{
     read_message, write_message, Disk, Event, Request, Response, Settings, VolumeState, MAX_LINE,
     PROTOCOL_VERSION,
@@ -21,6 +20,7 @@ use orchardfs_service::core::{Core, Platform, UnlockError};
 use orchardfs_service::store::Store;
 use orchardfs_service::worker::{self, Command, WorkerConfig};
 use orchardfs_service::{ipc_server, unlock};
+use orchardfs_vfs::{BlockDevice, Filesystem};
 
 const PASSWORD: &str = "orchard-test-password";
 

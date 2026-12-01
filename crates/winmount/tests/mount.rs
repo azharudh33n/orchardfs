@@ -14,7 +14,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use macmount_vfs::{
+use orchardfs_vfs::{
     DirEntry, Error, FileKind, Filesystem, FsType, Metadata, NodeId, Result, VolumeInfo,
 };
 use orchardfs_winmount::names::to_windows;

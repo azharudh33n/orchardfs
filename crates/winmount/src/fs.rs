@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use macmount_vfs::{DirEntry, Error, FileKind, Filesystem, Metadata, NodeId};
+use orchardfs_vfs::{DirEntry, Error, FileKind, Filesystem, Metadata, NodeId};
 use unicode_normalization::UnicodeNormalization;
 use winfsp::constants::FSP_FSCTL_TRANSACT_RSP_BUFFER_SIZEMAX;
 use winfsp::filesystem::{
@@ -167,7 +167,7 @@ impl OrchardFs {
     }
 
     /// Find `win_name` (a Windows name) in directory `dir`.
-    fn lookup(&self, dir: NodeId, win_name: &str) -> macmount_vfs::Result<Option<DirEntry>> {
+    fn lookup(&self, dir: NodeId, win_name: &str) -> orchardfs_vfs::Result<Option<DirEntry>> {
         let mac = from_windows(win_name);
         if let Some(e) = self.fs.lookup(dir, &mac)? {
             return Ok(Some(e));

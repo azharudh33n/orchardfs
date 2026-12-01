@@ -7,7 +7,7 @@
 //! extents. TN1150 leaves the key and inline record undefined; this follows
 //! the layout Mac OS X uses.
 
-use macmount_vfs::Result;
+use orchardfs_vfs::Result;
 
 use crate::bytes::{be_u16, be_u32, corrupt, slice, utf16_units};
 use crate::volume::{parse_extents, Extent, ForkData};

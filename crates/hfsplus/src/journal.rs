@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 
-use macmount_vfs::{BlockDevice, Result};
+use orchardfs_vfs::{BlockDevice, Result};
 
 use crate::bytes::{be_u32, be_u64, corrupt, dev_read, field};
 use crate::volume::VolumeHeader;

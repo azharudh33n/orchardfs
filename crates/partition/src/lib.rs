@@ -7,7 +7,7 @@
 
 use std::io;
 
-use macmount_vfs::BlockDevice;
+use orchardfs_vfs::BlockDevice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VolumeKind {

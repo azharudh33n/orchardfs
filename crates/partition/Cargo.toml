@@ -1,5 +1,5 @@
 [package]
-name = "macmount-partition"
+name = "orchardfs-partition"
 description = "Find HFS+ and APFS partitions on GPT, Apple Partition Map and bare disks"
 version.workspace = true
 edition.workspace = true
@@ -8,4 +8,4 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-macmount-vfs.workspace = true
+orchardfs-vfs.workspace = true

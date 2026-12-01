@@ -1,6 +1,6 @@
 [package]
-name = "macmount-vfs"
-description = "Block device and read-only filesystem traits shared by macmount crates"
+name = "orchardfs-vfs"
+description = "Block device and read-only filesystem traits shared by Orchard crates"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

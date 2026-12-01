@@ -1,7 +1,7 @@
 //! Reading a fork (data, resource, special file or attribute fork) through
 //! its extent list.
 
-use macmount_vfs::{BlockDevice, Result};
+use orchardfs_vfs::{BlockDevice, Result};
 
 use crate::bytes::{corrupt, dev_read};
 use crate::volume::{Extent, ForkData};

@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use macmount_vfs::Filesystem;
+use orchardfs_vfs::Filesystem;
 use windows::core::{w, HSTRING};
 use windows::Win32::Storage::FileSystem::GetLogicalDrives;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;

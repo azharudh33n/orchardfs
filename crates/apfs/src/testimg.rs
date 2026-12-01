@@ -8,7 +8,7 @@
 use std::io;
 use std::sync::Mutex;
 
-use macmount_vfs::BlockDevice;
+use orchardfs_vfs::BlockDevice;
 
 use crate::btree::{BTREE_INFO_SIZE, BTREE_PHYSICAL, NODE_HEADER_SIZE};
 use crate::object::{
@@ -195,7 +195,7 @@ mod e2e {
     use std::io::Write;
     use std::sync::Arc;
 
-    use macmount_vfs::{resolve_path, Error, FileKind, Filesystem};
+    use orchardfs_vfs::{resolve_path, Error, FileKind, Filesystem};
 
     use super::*;
     use crate::container::Container;
@@ -946,12 +946,12 @@ mod e2e {
 
     /// Write the synthetic container (bare, no partition table) and a
     /// manifest in the fixture format, to self-test `tests/fixtures.rs`:
-    /// `MACMOUNT_APFS_DUMP=<dir> cargo test -p macmount-apfs -- --ignored dump`
+    /// `ORCHARD_APFS_DUMP=<dir> cargo test -p orchardfs-apfs -- --ignored dump`
     #[test]
     #[ignore]
     fn dump_synthetic_fixture() {
         use sha2::{Digest, Sha256};
-        let Some(dir) = std::env::var_os("MACMOUNT_APFS_DUMP") else {
+        let Some(dir) = std::env::var_os("ORCHARD_APFS_DUMP") else {
             return;
         };
         let dir = std::path::PathBuf::from(dir);

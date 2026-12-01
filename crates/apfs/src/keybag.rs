@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use macmount_vfs::{Error, Result};
+use orchardfs_vfs::{Error, Result};
 
 use crate::bytes::{corrupt, slice, u16_at, u32_at, u64_at, uuid_at};
 use crate::crypto::{

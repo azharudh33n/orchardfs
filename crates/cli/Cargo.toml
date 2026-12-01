@@ -12,7 +12,7 @@ name = "orchard"
 path = "src/main.rs"
 
 [dependencies]
-macmount-vfs = { path = "../vfs" }
+orchardfs-vfs = { path = "../vfs" }
 orchardfs-engine = { path = "../engine" }
 orchardfs-winmount = { path = "../winmount" }
 orchardfs-windisk = { path = "../windisk" }

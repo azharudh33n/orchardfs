@@ -7,9 +7,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use macmount_vfs::BlockDevice;
 use orchardfs_engine::{open_image, open_volumes};
 use orchardfs_ipc::{Event, Request, Response};
+use orchardfs_vfs::BlockDevice;
 use tracing::{debug, error, info, warn};
 
 use crate::core::{request_summary, Core, NewDisk, Platform};

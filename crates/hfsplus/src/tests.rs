@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use macmount_vfs::{resolve_path, BlockDevice, Error, FileKind, Filesystem, FsType};
+use orchardfs_vfs::{resolve_path, BlockDevice, Error, FileKind, Filesystem, FsType};
 
 use crate::testimg::*;
 use crate::HfsPlus;
@@ -25,7 +25,7 @@ impl BlockDevice for Mem {
     }
 }
 
-fn open(img: &[u8]) -> macmount_vfs::Result<HfsPlus> {
+fn open(img: &[u8]) -> orchardfs_vfs::Result<HfsPlus> {
     HfsPlus::open(Arc::new(Mem(img.to_vec())))
 }
 

@@ -20,8 +20,8 @@ use std::cmp::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use macmount_decmpfs::{Decmpfs, ReadAt};
-use macmount_vfs::{
+use orchardfs_decmpfs::{Decmpfs, ReadAt};
+use orchardfs_vfs::{
     BlockDevice, DirEntry, Error, FileKind, Filesystem, FsType, Metadata, NodeId, Result,
     VolumeInfo,
 };
@@ -106,7 +106,7 @@ struct Node {
 impl Node {
     fn compressed_flag(&self) -> bool {
         !self.entry.is_folder
-            && u32::from(self.entry.bsd.owner_flags) & macmount_decmpfs::UF_COMPRESSED != 0
+            && u32::from(self.entry.bsd.owner_flags) & orchardfs_decmpfs::UF_COMPRESSED != 0
     }
 
     fn size(&self) -> u64 {
@@ -416,7 +416,7 @@ impl HfsPlus {
     }
 
     fn load_decmpfs(&self, node: &Node) -> Content {
-        let xattr = match self.xattr_raw(node.id, macmount_decmpfs::XATTR_NAME) {
+        let xattr = match self.xattr_raw(node.id, orchardfs_decmpfs::XATTR_NAME) {
             Ok(Some(x)) => x,
             // Flag without attribute: macOS would fail; show the data fork.
             Ok(None) => return Content::Plain,
@@ -435,7 +435,7 @@ impl HfsPlus {
         match Decmpfs::new(&xattr, Some(&rsrc)) {
             Ok(d) => Content::Compressed(Arc::new(d)),
             Err(e) => Content::Broken {
-                size: macmount_decmpfs::parse_header(&xattr)
+                size: orchardfs_decmpfs::parse_header(&xattr)
                     .map(|h| h.uncompressed_size)
                     .unwrap_or(node.data.logical_size),
                 unsupported: matches!(e, Error::Unsupported(_)),
@@ -742,7 +742,7 @@ impl Filesystem for HfsPlus {
         }
         self.attr_records(n.id, &mut |k, v| {
             let data = matches!(v, attributes::Value::Inline(_) | attributes::Value::Fork(_));
-            let hidden = compressed && k.name == macmount_decmpfs::XATTR_NAME;
+            let hidden = compressed && k.name == orchardfs_decmpfs::XATTR_NAME;
             if data && k.start_block == 0 && !hidden && !names.contains(&k.name) {
                 names.push(k.name);
             }

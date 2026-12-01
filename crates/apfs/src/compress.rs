@@ -1,10 +1,10 @@
-//! Transparent decmpfs compression, decoded by `macmount-decmpfs`.
+//! Transparent decmpfs compression, decoded by `orchardfs-decmpfs`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use macmount_decmpfs::{Decmpfs, ReadAt};
-use macmount_vfs::{Error, Result};
+use orchardfs_decmpfs::{Decmpfs, ReadAt};
+use orchardfs_vfs::{Error, Result};
 
 use crate::bytes::corrupt;
 use crate::records::{Inode, XattrData};
@@ -23,7 +23,7 @@ pub(crate) struct Header {
 impl Header {
     pub fn parse(xattr: &[u8]) -> Result<Self> {
         Ok(Self {
-            size: macmount_decmpfs::parse_header(xattr)?.uncompressed_size,
+            size: orchardfs_decmpfs::parse_header(xattr)?.uncompressed_size,
         })
     }
 }

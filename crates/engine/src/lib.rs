@@ -1,7 +1,7 @@
 //! Open every Mac volume on a device.
 //!
 //! [`open_volumes`] scans a [`BlockDevice`] (whole disk, partition or disk
-//! image) with `macmount_partition::scan`, opens each HFS+/HFSX volume and
+//! image) with `orchardfs_partition::scan`, opens each HFS+/HFSX volume and
 //! every volume of each APFS container, and returns one [`OpenedVolume`] per
 //! volume. A volume that cannot be opened is still listed, with
 //! [`OpenedVolume::unavailable_reason`] set, so one bad volume never hides
@@ -15,12 +15,12 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use macmount_apfs::Container;
-use macmount_hfsplus::HfsPlus;
-use macmount_partition::{FoundVolume, VolumeKind};
-use macmount_vfs::{BlockDevice, FileDevice, Filesystem, SubDevice};
+use orchardfs_apfs::Container;
+use orchardfs_hfsplus::HfsPlus;
+use orchardfs_partition::{FoundVolume, VolumeKind};
+use orchardfs_vfs::{BlockDevice, FileDevice, Filesystem, SubDevice};
 
-pub use macmount_vfs::FsType;
+pub use orchardfs_vfs::FsType;
 
 /// One volume found on a device.
 #[derive(Clone)]
@@ -74,7 +74,7 @@ pub fn fs_type_name(t: FsType) -> &'static str {
 /// Returns an error only when the device itself can't be scanned (for
 /// example, an I/O error reading the partition table).
 pub fn open_volumes(dev: Arc<dyn BlockDevice>) -> io::Result<Vec<OpenedVolume>> {
-    let found = macmount_partition::scan(&*dev)?;
+    let found = orchardfs_partition::scan(&*dev)?;
     let mut out = Vec::new();
     for (i, part) in found.iter().enumerate() {
         let id = format!("p{}", i + 1);
@@ -239,7 +239,7 @@ pub fn unlock(
         .and_then(|rest| rest.split_once("/v"))
         .and_then(|(p, v)| Some((p.parse::<usize>().ok()?, v.parse::<usize>().ok()?)))
         .ok_or_else(|| other(format!("not an APFS volume id: {id_suffix}")))?;
-    let found = macmount_partition::scan(&*dev).map_err(|e| other(e.to_string()))?;
+    let found = orchardfs_partition::scan(&*dev).map_err(|e| other(e.to_string()))?;
     let part = part_no
         .checked_sub(1)
         .and_then(|i| found.get(i))
@@ -249,7 +249,7 @@ pub fn unlock(
     let container = Container::open(Arc::new(sub)).map_err(|e| other(e.to_string()))?;
     match container.open_encrypted_volume(slot, password) {
         Ok(fs) => Ok(Arc::new(fs)),
-        Err(e) if macmount_apfs::is_wrong_password(&e) => Err(UnlockError::WrongPassword),
+        Err(e) if orchardfs_apfs::is_wrong_password(&e) => Err(UnlockError::WrongPassword),
         Err(e) => Err(other(format!("cannot unlock volume: {e}"))),
     }
 }
@@ -293,7 +293,7 @@ fn udif_data_fork(koly: &[u8; KOLY_SIZE as usize], trailer_offset: u64) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use macmount_partition::{GPT_APFS, GPT_HFS_PLUS};
+    use orchardfs_partition::{GPT_APFS, GPT_HFS_PLUS};
 
     struct Mem(Vec<u8>);
     impl BlockDevice for Mem {

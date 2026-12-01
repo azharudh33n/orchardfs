@@ -1,6 +1,6 @@
 //! Volume header and fork data (TN1150 "Volume Header", "Fork Data Structure").
 
-use macmount_vfs::{BlockDevice, Result};
+use orchardfs_vfs::{BlockDevice, Result};
 
 use crate::bytes::{be_u16, be_u32, be_u64, corrupt, dev_read, field, slice};
 

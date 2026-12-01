@@ -10,9 +10,9 @@ use std::io;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
-use macmount_vfs::{BlockDevice, Filesystem, FsType};
 use orchardfs_engine::OpenedVolume;
 use orchardfs_ipc::{Disk, Event, FsKind, Request, Response, Settings, Volume, VolumeState};
+use orchardfs_vfs::{BlockDevice, Filesystem, FsType};
 use tracing::{debug, info, warn};
 
 use crate::store::{State, Store};

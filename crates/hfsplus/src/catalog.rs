@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use macmount_vfs::Result;
+use orchardfs_vfs::Result;
 
 use crate::bytes::{be_u16, be_u32, corrupt, field, slice, u8_at, utf16_units};
 use crate::unicode;

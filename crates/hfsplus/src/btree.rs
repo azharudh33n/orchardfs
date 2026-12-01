@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use macmount_vfs::{BlockDevice, Result};
+use orchardfs_vfs::{BlockDevice, Result};
 
 use crate::bytes::{be_u16, be_u32, corrupt, slice, u8_at};
 use crate::fork::Fork;

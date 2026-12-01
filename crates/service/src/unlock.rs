@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use macmount_vfs::{BlockDevice, Filesystem};
+use orchardfs_vfs::{BlockDevice, Filesystem};
 
 use crate::core::UnlockError;
 

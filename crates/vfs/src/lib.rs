@@ -1,4 +1,4 @@
-//! Shared contracts for macmount.
+//! Shared contracts for Orchard.
 //!
 //! * [`BlockDevice`]: random-access, read-only byte source (disk, partition, image file).
 //! * [`Filesystem`]: read-only view of one mounted volume (HFS+ or APFS).

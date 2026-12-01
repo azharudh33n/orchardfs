@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use macmount_vfs::{FileKind, Result};
+use orchardfs_vfs::{FileKind, Result};
 
 use crate::bytes::{c_string, corrupt, slice, u16_at, u32_at, u64_at};
 

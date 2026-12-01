@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
-use macmount_vfs::{resolve_path, BlockDevice, DirEntry, FileKind, Filesystem, NodeId};
 use orchardfs_engine::{fs_type_name, open_image, open_volumes, OpenedVolume};
+use orchardfs_vfs::{resolve_path, BlockDevice, DirEntry, FileKind, Filesystem, NodeId};
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Parser)]
@@ -265,7 +265,7 @@ fn kind_char(k: FileKind) -> char {
     }
 }
 
-fn fs_err(path: &str) -> impl Fn(macmount_vfs::Error) -> String + '_ {
+fn fs_err(path: &str) -> impl Fn(orchardfs_vfs::Error) -> String + '_ {
     move |e| format!("{path}: {e}")
 }
 

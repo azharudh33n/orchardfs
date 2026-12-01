@@ -1,6 +1,6 @@
 [package]
-name = "macmount-hfsplus"
-description = "Read-only HFS+ / HFSX filesystem reader for macmount"
+name = "orchardfs-hfsplus"
+description = "Read-only HFS+ / HFSX filesystem reader for Orchard"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,14 +8,14 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-macmount-vfs = { path = "../vfs" }
-macmount-decmpfs = { path = "../decmpfs" }
+orchardfs-vfs = { path = "../vfs" }
+orchardfs-decmpfs = { path = "../decmpfs" }
 # Apple TN1150 case folding (FastUnicodeCompare mapping) and Unicode 3.2
 # decomposition with TN1150's exclusions. MIT AND Unicode-3.0, no dependencies.
 fs-mac-unicode = "0.2"
 
 [dev-dependencies]
-macmount-partition = { path = "../partition" }
+orchardfs-partition = { path = "../partition" }
 flate2 = "1"
 sha2 = "0.10"
 serde_json = "1"

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::mpsc;
 
-use macmount_vfs::{DirEntry, Metadata, NodeId, Result as VfsResult, VolumeInfo};
+use orchardfs_vfs::{DirEntry, Metadata, NodeId, Result as VfsResult, VolumeInfo};
 
 use super::*;
 
@@ -35,13 +35,13 @@ impl Filesystem for FakeFs {
         Ok(vec![])
     }
     fn metadata(&self, _: NodeId) -> VfsResult<Metadata> {
-        Err(macmount_vfs::Error::NotFound)
+        Err(orchardfs_vfs::Error::NotFound)
     }
     fn read(&self, _: NodeId, _: u64, _: &mut [u8]) -> VfsResult<usize> {
         Ok(0)
     }
     fn read_link(&self, _: NodeId) -> VfsResult<String> {
-        Err(macmount_vfs::Error::NotFound)
+        Err(orchardfs_vfs::Error::NotFound)
     }
     fn list_xattrs(&self, _: NodeId) -> VfsResult<Vec<String>> {
         Ok(vec![])

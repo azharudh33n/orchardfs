@@ -5,7 +5,7 @@ use std::io;
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 
-use macmount_vfs::BlockDevice;
+use orchardfs_vfs::BlockDevice;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Ioctl::{
     PropertyStandardQuery, StorageDeviceProperty, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,

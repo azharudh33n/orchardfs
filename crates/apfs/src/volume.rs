@@ -1,11 +1,11 @@
-//! One APFS volume exposed through [`macmount_vfs::Filesystem`].
+//! One APFS volume exposed through [`orchardfs_vfs::Filesystem`].
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
-use macmount_vfs::{
+use orchardfs_vfs::{
     DirEntry, Error, FileKind, Filesystem, FsType, Metadata, NodeId, Result, VolumeInfo,
 };
 

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use macmount_vfs::{BlockDevice, Error, Result};
+use orchardfs_vfs::{BlockDevice, Error, Result};
 
 use crate::btree::{BTree, Resolver};
 use crate::bytes::{c_string, corrupt, slice, u16_at, u32_at, u64_at, uuid_at};

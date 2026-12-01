@@ -1,7 +1,7 @@
 //! Walk every HFS+/HFSX volume in a raw disk image and print its tree.
 //!
 //! ```text
-//! cargo run -p macmount-hfsplus --example hfswalk -- disk.img [--sha256]
+//! cargo run -p orchardfs-hfsplus --example hfswalk -- disk.img [--sha256]
 //! ```
 //!
 //! Output, one line per entry: kind, size, node ID, path (and `-> target`
@@ -10,9 +10,9 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use macmount_hfsplus::{walk, HfsPlus};
-use macmount_partition::{scan, VolumeKind};
-use macmount_vfs::{BlockDevice, FileDevice, FileKind, Filesystem, SubDevice};
+use orchardfs_hfsplus::{walk, HfsPlus};
+use orchardfs_partition::{scan, VolumeKind};
+use orchardfs_vfs::{BlockDevice, FileDevice, FileKind, Filesystem, SubDevice};
 use sha2::{Digest, Sha256};
 
 fn main() -> Result<(), Box<dyn Error>> {

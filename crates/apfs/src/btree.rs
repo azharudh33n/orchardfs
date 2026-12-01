@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use macmount_vfs::{Error, Result};
+use orchardfs_vfs::{Error, Result};
 
 use crate::bytes::{corrupt, slice, u16_at, u32_at, u64_at};
 use crate::crypto::{block_unit, XtsKey};

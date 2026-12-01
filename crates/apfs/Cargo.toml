@@ -1,6 +1,6 @@
 [package]
-name = "macmount-apfs"
-description = "Read-only APFS container and volume reader for macmount"
+name = "orchardfs-apfs"
+description = "Read-only APFS container and volume reader for Orchard"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,8 +8,8 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-macmount-vfs = { path = "../vfs" }
-macmount-decmpfs = { path = "../decmpfs" }
+orchardfs-vfs = { path = "../vfs" }
+orchardfs-decmpfs = { path = "../decmpfs" }
 unicode-normalization = "0.1.24"
 caseless = "0.2.2"
 aes = { version = "0.9", features = ["zeroize"] }
@@ -20,6 +20,6 @@ sha2 = "0.11"
 zeroize = "1.8"
 
 [dev-dependencies]
-macmount-partition = { path = "../partition" }
+orchardfs-partition = { path = "../partition" }
 flate2 = "1.1"
 serde_json = "1.0.145"

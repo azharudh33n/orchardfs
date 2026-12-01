@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use macmount_vfs::Result;
+use orchardfs_vfs::Result;
 
 use crate::btree::{BTree, Resolver};
 use crate::bytes::{corrupt, u32_at, u64_at};

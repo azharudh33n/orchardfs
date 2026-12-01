@@ -2,7 +2,7 @@
 //!
 //! For every `tests/fixtures/apfs*.manifest.json` the matching `.img.gz` is
 //! unpacked to a temporary file, the APFS container is found with
-//! `macmount_partition::scan`, volume 0 is opened and every manifest entry is
+//! `orchardfs_partition::scan`, volume 0 is opened and every manifest entry is
 //! verified. Encrypted fixtures must refuse `open_volume` and a wrong
 //! password, then open with their password and verify like the others.
 //! With no fixtures present the test passes and prints a note.
@@ -13,9 +13,9 @@ use std::io::{self, BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use macmount_apfs::Container;
-use macmount_partition::VolumeKind;
-use macmount_vfs::{resolve_path, Error, FileDevice, FileKind, Filesystem, SubDevice};
+use orchardfs_apfs::Container;
+use orchardfs_partition::VolumeKind;
+use orchardfs_vfs::{resolve_path, Error, FileDevice, FileKind, Filesystem, SubDevice};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
@@ -23,10 +23,10 @@ use unicode_normalization::UnicodeNormalization;
 /// Password of `apfs-encrypted` (see `tests/fixtures/SOURCE.md`).
 const ENCRYPTED_PASSWORD: &str = "orchard-test-password";
 
-/// `MACMOUNT_APFS_FIXTURES` overrides the directory (used to self-test this
+/// `ORCHARD_APFS_FIXTURES` overrides the directory (used to self-test this
 /// harness with a synthetic image).
 fn fixtures_dir() -> PathBuf {
-    match std::env::var_os("MACMOUNT_APFS_FIXTURES") {
+    match std::env::var_os("ORCHARD_APFS_FIXTURES") {
         Some(dir) => PathBuf::from(dir),
         None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"),
     }
@@ -42,7 +42,8 @@ impl Drop for TempImage {
 }
 
 fn gunzip(src: &Path, name: &str) -> io::Result<TempImage> {
-    let dst = std::env::temp_dir().join(format!("macmount-apfs-{name}-{}.img", std::process::id()));
+    let dst =
+        std::env::temp_dir().join(format!("orchardfs-apfs-{name}-{}.img", std::process::id()));
     let guard = TempImage(dst.clone());
     let mut dec = flate2::bufread::MultiGzDecoder::new(BufReader::new(File::open(src)?));
     let mut out = BufWriter::new(File::create(&dst)?);
@@ -81,7 +82,7 @@ fn mangle(path: &str) -> String {
 }
 
 /// Read a whole file, returning its SHA-256 and length.
-fn sha256_of(fs: &dyn Filesystem, id: u64) -> macmount_vfs::Result<(String, u64)> {
+fn sha256_of(fs: &dyn Filesystem, id: u64) -> orchardfs_vfs::Result<(String, u64)> {
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     let mut off = 0u64;
@@ -127,7 +128,7 @@ fn check_fixture(manifest_path: &Path) -> Vec<String> {
 
     let tmp = gunzip(&image, &name).expect("gunzip image");
     let dev = Arc::new(FileDevice::open(&tmp.0).expect("open image"));
-    let found = macmount_partition::scan(dev.as_ref()).expect("partition scan");
+    let found = orchardfs_partition::scan(dev.as_ref()).expect("partition scan");
     let part = found
         .iter()
         .find(|v| v.kind == VolumeKind::ApfsContainer)
@@ -151,7 +152,7 @@ fn check_fixture(manifest_path: &Path) -> Vec<String> {
         }
         match container.open_encrypted_volume(first.index, "not-the-password") {
             Err(e) => assert!(
-                macmount_apfs::is_wrong_password(&e),
+                orchardfs_apfs::is_wrong_password(&e),
                 "{name}: wrong password gave {e}"
             ),
             Ok(_) => panic!("{name}: wrong password opened the volume"),

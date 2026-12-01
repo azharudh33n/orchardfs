@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use macmount_vfs::{DirEntry, Error, FileKind, Filesystem, Metadata, NodeId, Result};
+use orchardfs_vfs::{DirEntry, Error, FileKind, Filesystem, Metadata, NodeId, Result};
 
 const MAX_DEPTH: usize = 256;
 

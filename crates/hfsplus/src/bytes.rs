@@ -4,7 +4,7 @@
 
 use std::io;
 
-use macmount_vfs::{BlockDevice, Error, Result};
+use orchardfs_vfs::{BlockDevice, Error, Result};
 
 pub(crate) fn corrupt(msg: impl Into<String>) -> Error {
     Error::Corrupt(msg.into())

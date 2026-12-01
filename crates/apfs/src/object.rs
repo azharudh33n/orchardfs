@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use macmount_vfs::{BlockDevice, Result};
+use orchardfs_vfs::{BlockDevice, Result};
 
 use crate::btree::Node;
 use crate::bytes::{corrupt, u32_at, u64_at};

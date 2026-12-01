@@ -2,7 +2,7 @@
 //!
 //! ```no_run
 //! # #[cfg(windows)]
-//! # fn demo(fs: std::sync::Arc<dyn macmount_vfs::Filesystem>) -> Result<(), orchardfs_winmount::MountError> {
+//! # fn demo(fs: std::sync::Arc<dyn orchardfs_vfs::Filesystem>) -> Result<(), orchardfs_winmount::MountError> {
 //! use orchardfs_winmount::{mount, MountOptions};
 //! let handle = mount(fs, MountOptions::default())?;
 //! println!("mounted at {}:", handle.letter());

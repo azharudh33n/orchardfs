@@ -8,17 +8,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use macmount_hfsplus::HfsPlus;
-use macmount_partition::{scan, VolumeKind};
-use macmount_vfs::{
+use orchardfs_hfsplus::HfsPlus;
+use orchardfs_partition::{scan, VolumeKind};
+use orchardfs_vfs::{
     resolve_path, BlockDevice, FileDevice, FileKind, Filesystem, FsType, SubDevice,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// `tests/fixtures`, or `MACMOUNT_FIXTURES_DIR` when set.
+/// `tests/fixtures`, or `ORCHARD_FIXTURES_DIR` when set.
 fn fixtures_dir() -> PathBuf {
-    std::env::var_os("MACMOUNT_FIXTURES_DIR")
+    std::env::var_os("ORCHARD_FIXTURES_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"))
 }
@@ -73,7 +73,7 @@ fn check_fixture(manifest_path: &Path) -> Result<usize, String> {
     let vol = vols
         .iter()
         .find(|v| matches!(v.kind, VolumeKind::HfsPlus | VolumeKind::Hfsx))
-        .ok_or("no HFS+ volume found by macmount_partition::scan")?;
+        .ok_or("no HFS+ volume found by orchardfs_partition::scan")?;
     let sub = SubDevice::new(dev.clone(), vol.offset, vol.len).map_err(|e| e.to_string())?;
     let fs = HfsPlus::open(Arc::new(sub)).map_err(|e| format!("open: {e}"))?;
     for w in fs.warnings() {
@@ -121,7 +121,7 @@ fn check_fixture(manifest_path: &Path) -> Result<usize, String> {
 
     // Anything on the volume the manifest does not list (informational).
     let mut extra = Vec::new();
-    let walked = macmount_hfsplus::walk(&fs, &mut |p, _, _| {
+    let walked = orchardfs_hfsplus::walk(&fs, &mut |p, _, _| {
         if !listed.contains(p) {
             extra.push(p.to_string());
         }

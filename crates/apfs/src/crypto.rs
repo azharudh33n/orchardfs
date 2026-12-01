@@ -13,7 +13,7 @@
 use aes::cipher::{Array, KeyInit};
 use aes::Aes128;
 use aes_kw::{KwAes128, KwAes256};
-use macmount_vfs::Result;
+use orchardfs_vfs::Result;
 use sha2::Sha256;
 use xts_mode::Xts128;
 use zeroize::Zeroizing;

@@ -8,10 +8,10 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-macmount-vfs = { path = "../vfs" }
-macmount-partition = { path = "../partition" }
-macmount-hfsplus = { path = "../hfsplus" }
-macmount-apfs = { path = "../apfs" }
+orchardfs-vfs = { path = "../vfs" }
+orchardfs-partition = { path = "../partition" }
+orchardfs-hfsplus = { path = "../hfsplus" }
+orchardfs-apfs = { path = "../apfs" }
 
 [dev-dependencies]
 flate2 = "1.1"

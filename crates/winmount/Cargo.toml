@@ -8,7 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-macmount-vfs = { path = "../vfs" }
+orchardfs-vfs = { path = "../vfs" }
 unicode-normalization = "0.1.24"
 
 [target.'cfg(windows)'.dependencies]
